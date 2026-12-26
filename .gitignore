@@ -22,3 +22,6 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Privately maintained extraction utility; never publish its source.
+/scripts/extract-florr-assets.js

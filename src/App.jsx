@@ -1,576 +1,296 @@
-import { useState, useEffect, useRef, useCallback } from "react";
-import MapCanvas from "./components/MapCanvas.jsx";
-import FileBrowser from "./components/FileBrowser.jsx";
-import TileViewer from "./components/TileViewer.jsx";
-import ReadmeViewer from "./components/ReadmeViewer.jsx";
-import MapListViewer from "./components/MapListViewer.jsx";
-import TilesetViewer from "./components/TilesetViewer.jsx";
-import SettingsViewer from "./components/SettingsViewer.jsx";
-import { loadTiles } from "./lib/tileset.js";
-import { loadMapList, loadArchivedMapList } from "./lib/maplist.js";
-import { ensureMapLoaded, ensureArchivedMapLoaded, refreshMap, getMapSource, getMapUpdatedAt } from "./lib/maploader.js";
-import { parseMap } from "./lib/tiled.js";
-import { svgToCanvas, svgToCanvasImage, imageUrlToCanvas } from "./lib/svgrender.js";
-import { fetchText } from "./lib/proxy.js";
-import { mobmap } from "./lib/mobs.js";
-import "./App.css";
-
-const SPECIAL_IDS = new Set([93, 115]);
-
-const MOB_SVG_BASE = "https://florr.io/mobs";
-const NAMED_MOB_SVG_SOURCES = new Map([
-  ["dummy", "/special/dummy.svg"],
-  ["crystal", "/special/crystal.svg"],
-  ["oracle", "/special/oracle.svg"],
-  ["trader", "/special/trader.svg"],
-  ["titan", "/special/titan.svg"],
-  ["dev", "/special/dev.png"],
-]);
-const ONE_YEAR_MS = 365 * 24 * 60 * 60 * 1000;
-
-const formatDuration = (ms) => {
-  const totalSeconds = Math.max(0, Math.round(ms / 1000));
-  const minutes = Math.floor(totalSeconds / 60);
-  const seconds = totalSeconds % 60;
-  if (minutes <= 0) return `${seconds}s`;
-  return `${minutes}m ${seconds}s`;
-};
-
-const parseProgressFraction = (text) => {
-  const match = text?.match(/(\d+)\s*\/\s*(\d+)/);
-  if (!match) return null;
-  const done = Number(match[1]);
-  const total = Number(match[2]);
-  if (!Number.isFinite(done) || !Number.isFinite(total) || total <= 0) return null;
-  return Math.max(0, Math.min(1, done / total));
-};
-
+import JSZip from 'jszip';
+import { useState, useEffect, useRef } from 'react';
+import MapCanvas from './components/MapCanvas.jsx';
+import SettingsViewer from './components/SettingsViewer.jsx';
+import ReadmeViewer from './components/ReadmeViewer.jsx';
+import { zipProvider, staticProvider, validateManifest, prepareMap } from './lib/archive.js';
+import { setMapRaw, clearMaps, findWarpPointInMap } from './lib/maploader.js';
+import { parseMap } from './lib/tiled.js';
+import { svgToCanvasImage } from './lib/svgrender.js';
+import './App.css';
+const base = import.meta.env.BASE_URL;
+const emptyMobSprites = new Map();
+const legacy = ['a', 'battle_royale', 'pvp_1', 'pvp_2', 'pvp_3', 'sewers_old'];
+function download(blob, name) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 export default function App() {
-  const [loading, setLoading] = useState(true);
-  const [status, setStatus] = useState("Loading...");
-  const [mapData, setMapData] = useState(null);
-  const [mapList, setMapList] = useState([]);
-  const [currentFile, setCurrentFile] = useState(() => {
-    try {
-      const raw = localStorage.getItem("visited_file");
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed?.type === "map" && parsed.id) return parsed;
-        if (parsed?.type === "archived_map" && parsed.id) return parsed;
-        if (parsed?.type === "readme") return parsed;
-        if (parsed?.type === "help") return parsed;
-        if (parsed?.type === "settings") return parsed;
-        if (parsed?.type === "tileset") return parsed;
-        if (parsed?.type === "tile" && parsed.id != null) return parsed;
-        if (parsed?.type === "maplist") return parsed;
+  const [manifest, setManifest] = useState(null),
+    [version, setVersion] = useState(''),
+    [provider, setProvider] = useState(null),
+    [selected, setSelected] = useState(''),
+    [view, setView] = useState(null),
+    [status, setStatus] = useState('Loading versions…'),
+    [error, setError] = useState(''),
+    [preview, setPreview] = useState(null),
+    [menu, setMenu] = useState('map'),
+    [cameraTarget, setCameraTarget] = useState(null);
+  const generation = useRef(0),
+    request = useRef(0),
+    active = useRef(null),
+    warpPoint = useRef(null);
+  useEffect(() => {
+    fetch(base + 'manual/versions.json', {
+      cache: 'no-cache'
+    }).then(r => {
+      if (!r.ok) throw new Error('Version manifest unavailable');
+      return r.json();
+    }).then(validateManifest).then(m => {
+      setManifest(m);
+      setVersion(new URLSearchParams(location.search).get('version') || m.latest);
+    }).catch(e => setError(e.message));
+  }, []);
+  useEffect(() => {
+    const change = () => {
+      const q = new URLSearchParams(location.search);
+      setVersion(q.get('version') || manifest?.latest || '');
+      setSelected(q.get('map') ? (q.get('version') === 'legacy' ? 'archived_maps/' : 'maps/') + q.get('map') + '.tmj' : '');
+    };
+    addEventListener('popstate', change);
+    return () => removeEventListener('popstate', change);
+  }, [manifest]);
+  useEffect(() => {
+    if (!manifest || !version) return;
+    const token = ++generation.current;
+    request.current++;
+    const controller = new AbortController();
+    setView(null);
+    setProvider(null);
+    setError('');
+    setPreview(null);
+    clearMaps();
+    active.current?.dispose();
+    active.current = null;
+    async function load() {
+      if (version === 'legacy') {
+        const r = await fetch(base + 'legacy/assets.json');
+        if (!r.ok) throw new Error('Legacy asset index unavailable');
+        return staticProvider(base, [...legacy.map(n => 'archived_maps/' + n + '.tmj'), ...(await r.json())]);
       }
-    } catch { /* ignore */ }
-    // Legacy fallback
-    const visited = localStorage.getItem("visited_map");
-    if (visited) return { type: "map", id: visited };
-    return { type: "readme" };
-  });
-
-  const [sprites, setSprites] = useState(null);
-  const [mobSpritesState, setMobSpritesState] = useState(null);
-  const [tileFiles, setTileFiles] = useState([]);
-  const [rawTileset, setRawTileset] = useState("");
-  const [rawMapList, setRawMapList] = useState("");
-  const [mapListLastFetched, setMapListLastFetched] = useState(null);
-  const [panelWidth, setPanelWidth] = useState(() => {
-    return parseInt(localStorage.getItem("panel_width")) || 240;
-  });
-  const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [desktopSidebarCollapsed, setDesktopSidebarCollapsed] = useState(() => {
-    return localStorage.getItem("desktop_sidebar_collapsed") === "true";
-  });
-  const [isDesktop, setIsDesktop] = useState(() => {
-    if (typeof window === "undefined") return true;
-    return window.matchMedia("(min-width: 769px)").matches;
-  });
-  const [archivedMapList, setArchivedMapList] = useState([]);
-  const [refreshing, setRefreshing] = useState(false);
-  const [backgroundLoadMode, setBackgroundLoadMode] = useState(false);
-  const [loadStartedAt] = useState(() => Date.now());
-  const [refreshStartedAt, setRefreshStartedAt] = useState(null);
-  const [timerNow, setTimerNow] = useState(() => Date.now());
-  const [cameraTarget, setCameraTarget] = useState(null);
-
-  useEffect(() => {
-    if (!loading && !refreshing) return;
-    const intervalId = setInterval(() => setTimerNow(Date.now()), 1000);
-    return () => clearInterval(intervalId);
-  }, [loading, refreshing]);
-
-  useEffect(() => {
-    const mediaQuery = window.matchMedia("(min-width: 769px)");
-    const handleChange = (event) => setIsDesktop(event.matches);
-    setIsDesktop(mediaQuery.matches);
-    mediaQuery.addEventListener("change", handleChange);
-    return () => mediaQuery.removeEventListener("change", handleChange);
-  }, []);
-
-  const loadAndSelectMap = useCallback(async (mapId, onStatus, archived = false) => {
-    const ok = archived
-      ? await ensureArchivedMapLoaded(mapId, onStatus)
-      : await ensureMapLoaded(mapId, onStatus);
-    if (!ok) return null;
-    const cacheKey = archived ? `archived/${mapId}` : mapId;
-    const data = parseMap(cacheKey);
-    return data;
-  }, []);
-
-  // Initial load
-  useEffect(() => {
-    let cancelled = false;
-
-    const init = async () => {
-      try {
-        // 1. Load tiles
-        const { tiles: tileSvgs, tileFileEntries, rawTileset: rawTs } = await loadTiles(setStatus);
-        if (!cancelled) {
-          setTileFiles(tileFileEntries);
-          setRawTileset(rawTs);
+      if (!manifest.versions.some(v => v.id === version)) throw new Error('Requested version is not registered');
+      setStatus('Downloading archive…');
+      const response = await fetch(base + 'manual/' + version + '.zip', {
+        signal: controller.signal
+      });
+      if (!response.ok) throw new Error(`Archive returned HTTP ${response.status}`);
+      const reader = response.body?.getReader();
+      let bytes;
+      if (reader) {
+        const chunks = [];
+        let size = 0;
+        for (;;) {
+          const {
+            done,
+            value
+          } = await reader.read();
+          if (done) break;
+          size += value.length;
+          if (size > 64 * 1024 * 1024) throw new Error('Archive exceeds download limit');
+          chunks.push(value);
+          if (token === generation.current) setStatus(`Downloading archive: ${(size / 1048576).toFixed(1)} MiB`);
         }
-
-        const tileSprites = new Map();
-        for (const [id, svg] of tileSvgs) {
-          const s = SPECIAL_IDS.has(id) ? 2048 : 512;
-          const canvas = await svgToCanvas(svg, s, s);
-          if (canvas) tileSprites.set(id, canvas);
+        bytes = new Uint8Array(size);
+        let at = 0;
+        for (const chunk of chunks) {
+          bytes.set(chunk, at);
+          at += chunk.length;
         }
-        if (!cancelled) setSprites(tileSprites);
-
-        // 2. Load map list
-        setStatus("Loading map list...");
-        const { meta, rawContent: rawMl, lastFetched: mlLf } = await loadMapList(setStatus);
-        if (cancelled) return;
-        if (!cancelled) {
-          setRawMapList(rawMl);
-          setMapListLastFetched(mlLf);
-        }
-
-        // 3. Preload all maps in parallel
-        let mapsDone = 0;
-        const mapsTotal = meta.length;
-        setStatus(`Loading all maps... 0/${mapsTotal}`);
-        const mapResults = await Promise.allSettled(
-          meta.map(async (m) => {
-            const ok = await ensureMapLoaded(m.id, (msg) => {
-              if (!cancelled) setStatus(`Loading map ${m.id}: ${msg}`);
-            });
-            mapsDone++;
-            if (!cancelled) setStatus(`Loading all maps... ${mapsDone}/${mapsTotal}`);
-            return {
-              ...m,
-              ok,
-              disabled: !ok,
-              fetched: true,
-              source: ok ? getMapSource(m.id) : null,
-              manualUpdatedAt: ok && getMapSource(m.id) === "manual" ? getMapUpdatedAt(m.id) : m.manualUpdatedAt,
-            };
-          })
-        );
-        if (cancelled) return;
-        const checkedMeta = mapResults.map((r, i) =>
-          r.status === "fulfilled" ? r.value : { ...meta[i], ok: false, disabled: true, fetched: true }
-        );
-        setMapList(checkedMeta);
-
-        // 4. Determine start map
-        let visitedFile = null;
-        try {
-          const raw = localStorage.getItem("visited_file");
-          if (raw) visitedFile = JSON.parse(raw);
-        } catch { /* ignore */ }
-        // Legacy fallback
-        if (!visitedFile) {
-          const legacy = localStorage.getItem("visited_map");
-          if (legacy) visitedFile = { type: "map", id: legacy };
-        }
-
-        let startMap;
-        if (visitedFile?.type === "map" && visitedFile.id) {
-          const known = checkedMeta.find((m) => m.id === visitedFile.id);
-          startMap = known?.ok ? visitedFile.id : checkedMeta.find((m) => m.ok)?.id;
-        } else {
-          const gardenMeta = checkedMeta.find((m) => m.id === "garden");
-          startMap = gardenMeta?.ok ? "garden" : checkedMeta.find((m) => m.ok)?.id;
-        }
-
-        if (!startMap) {
-          setStatus("No maps available.");
-          setLoading(false);
-          return;
-        }
-
-        // 6. Load start map
-        const data = await loadAndSelectMap(startMap, setStatus);
-        if (cancelled || !data) return;
-
-        // Only switch to map view if last visited was a map
-        if (visitedFile?.type === "map") {
-          setCurrentFile({ type: "map", id: startMap });
-        }
-        setMapData(data);
-
-        // 7. Load mob sprites in background
-        let mobsDone = 0;
-        const mobsTotal = mobmap.size;
-        setStatus(`Loading mob sprites... 0/${mobsTotal}`);
-        const mSprites = new Map();
-        for (const [id] of mobmap) {
-          try {
-            const svg = await fetchText(`${MOB_SVG_BASE}/${id}.svg`, false, {
-              ttlMs: ONE_YEAR_MS,
-              cacheKey: `mob:${id}`,
-            });
-            const canvas = await svgToCanvas(svg, 256, 256, true);
-            if (canvas) mSprites.set(id, canvas);
-          } catch {
-            // skip unavailable mob sprites
-          }
-          mobsDone++;
-          if (!cancelled) setStatus(`Loading mob sprites... ${mobsDone}/${mobsTotal}`);
-        }
-
-        for (const [name, url] of NAMED_MOB_SVG_SOURCES) {
-          try {
-            // Handle PNG images separately from SVG
-            if (url.endsWith(".png")) {
-              const canvas = await imageUrlToCanvas(url, 256, 256);
-              if (canvas) mSprites.set(name, canvas);
-            } else {
-              // Handle SVG files
-              const svg = await fetchText(url, false, {
-                ttlMs: ONE_YEAR_MS,
-                cacheKey: `mob-name:${name}`,
-              });
-              const canvas = await svgToCanvasImage(svg, 256, 256) || await svgToCanvas(svg, 256, 256, true);
-              if (canvas) mSprites.set(name, canvas);
-            }
-          } catch {
-            // skip unavailable named mob sprites
-          }
-        }
-        if (!cancelled) setMobSpritesState(mSprites);
-
-        // 9. Load archived map list
-        setStatus("Loading archived maps...");
-        const archivedMeta = await loadArchivedMapList(setStatus);
-        let archivedDone = 0;
-        const archivedTotal = archivedMeta.length;
-        setStatus(`Loading archived maps... 0/${archivedTotal}`);
-        const archivedResults = await Promise.allSettled(
-          archivedMeta.map(async (m) => {
-            const ok = await ensureArchivedMapLoaded(m.id);
-            archivedDone++;
-            if (!cancelled) setStatus(`Loading archived maps... ${archivedDone}/${archivedTotal}`);
-            return { ...m, ok, disabled: !ok, fetched: true };
-          })
-        );
-        if (cancelled) return;
-        const checkedArchived = archivedResults
-          .map((r, i) => r.status === "fulfilled" ? r.value : { ...archivedMeta[i], ok: false, disabled: true, fetched: true });
-        setArchivedMapList(checkedArchived);
-
-        // If last visited was an archived map, load its data now
-        if (visitedFile?.type === "archived_map" && visitedFile.id) {
-          const archivedEntry = checkedArchived.find((m) => m.id === visitedFile.id && m.ok);
-          if (archivedEntry) {
-            const archivedData = await loadAndSelectMap(visitedFile.id, setStatus, true);
-            if (!cancelled && archivedData) setMapData(archivedData);
-          }
-        }
-
-        setStatus("Done");
-        setLoading(false);
-      } catch (err) {
-        console.error(err);
-        setStatus("Error: " + err.message);
-        if (!cancelled) setLoading(false);
+      } else bytes = new Uint8Array(await response.arrayBuffer());
+      if (token === generation.current) setStatus('Indexing archive…');
+      return zipProvider(bytes, version);
+    }
+    load().then(p => {
+      if (token !== generation.current) {
+        p.dispose();
+        return;
       }
-    };
-
-    init();
-    return () => { cancelled = true; };
-  }, [loadAndSelectMap]);
-
-  const saveVisited = (file) => {
-    try {
-      localStorage.setItem("visited_file", JSON.stringify(file));
-    } catch { /* ignore */ }
-  };
-
-  const handleFileSelect = useCallback(async (file) => {
-    // Handle both object format (from warp navigation) and regular file format
-    if (file.mapId) {
-      // Called from warp navigation: { mapId, cameraTarget }
-      const mapId = file.mapId;
-      const data = await loadAndSelectMap(mapId);
-      if (!data) return;
-      setMapData(data);
-      setCurrentFile({ type: "map", id: mapId });
-      setCameraTarget(file.cameraTarget || null);
-      saveVisited({ type: "map", id: mapId });
-    } else if (file.type === "map" || file.type === "archived_map") {
-      if (currentFile?.type === file.type && currentFile?.id === file.id) return;
-      const archived = file.type === "archived_map";
-      const data = await loadAndSelectMap(file.id, undefined, archived);
-      if (!data) return;
-      setMapData(data);
-      setCurrentFile(file);
-      setCameraTarget(null);
-      saveVisited(file);
-    } else {
-      setCameraTarget(null);
-      setCurrentFile(file);
-      saveVisited(file);
-    }
-  }, [currentFile, loadAndSelectMap]);
-
-  const handleRefreshAllMaps = useCallback(async () => {
-    setRefreshing(true);
-    setRefreshStartedAt(Date.now());
-    setStatus("Refreshing maps...");
-    let done = 0;
-    const total = mapList.length;
-    const results = await Promise.allSettled(
-      mapList.map(async (m) => {
-        const ok = await refreshMap(m.id);
-        done++;
-        setStatus(`Refreshing maps... ${done}/${total}`);
-        return {
-          ...m,
-          ok,
-          disabled: !ok,
-          fetched: true,
-          source: ok ? getMapSource(m.id) : null,
-          manualUpdatedAt: ok && getMapSource(m.id) === "manual" ? getMapUpdatedAt(m.id) : m.manualUpdatedAt,
-        };
-      })
-    );
-    const updated = results.map((r, i) =>
-      r.status === "fulfilled" ? r.value : { ...mapList[i], ok: false, disabled: true, fetched: true }
-    );
-    setMapList(updated);
-    setRefreshing(false);
-    setRefreshStartedAt(null);
-  }, [mapList]);
-
-  const handleRefreshAllTiles = useCallback(async () => {
-    setRefreshing(true);
-    setRefreshStartedAt(Date.now());
-    setStatus("Refreshing tiles...");
-    const { tiles: tileSvgs, tileFileEntries, rawTileset: rawTs } = await loadTiles((s) => setStatus(s), true);
-    setTileFiles(tileFileEntries);
-    setRawTileset(rawTs);
-    const tileSprites = new Map();
-    for (const [id, svg] of tileSvgs) {
-      const s = SPECIAL_IDS.has(id) ? 2048 : 512;
-      const canvas = await svgToCanvas(svg, s, s);
-      if (canvas) tileSprites.set(id, canvas);
-    }
-    setSprites(tileSprites);
-    setRefreshing(false);
-    setRefreshStartedAt(null);
-  }, []);
-
-  const handleResizeStart = useCallback((e) => {
-    e.preventDefault();
-    document.body.style.cursor = "col-resize";
-    document.body.style.userSelect = "none";
-    const onMouseMove = (ev) => {
-      setPanelWidth(Math.max(120, Math.min(600, ev.clientX)));
-    };
-    const onMouseUp = (ev) => {
-      document.body.style.cursor = "";
-      document.body.style.userSelect = "";
-      const finalWidth = Math.max(120, Math.min(600, ev.clientX));
-      localStorage.setItem("panel_width", finalWidth.toString());
-      removeEventListener("mousemove", onMouseMove);
-      removeEventListener("mouseup", onMouseUp);
-    };
-    addEventListener("mousemove", onMouseMove);
-    addEventListener("mouseup", onMouseUp);
-  }, []);
-
-  const toggleDesktopSidebar = useCallback(() => {
-    setDesktopSidebarCollapsed((prev) => {
-      const next = !prev;
-      localStorage.setItem("desktop_sidebar_collapsed", next.toString());
-      return next;
+      active.current = p;
+      setProvider(p);
+      const candidates = p.paths.filter(p => p.endsWith('.tmj'));
+      const q = new URLSearchParams(location.search).get('map');
+      setSelected(old => candidates.includes(old) ? old : candidates.find(p => p === `${version === 'legacy' ? 'archived_maps' : 'maps'}/${q}.tmj`) || candidates.find(p => p === 'maps/garden.tmj') || candidates[0] || '');
+      setStatus('');
+    }).catch(e => {
+      if (token === generation.current && e.name !== 'AbortError') setError(e.message);
     });
-  }, []);
-
-  const mode = loading ? "loading" : "refreshing";
-  const activeStartedAt = refreshing && refreshStartedAt ? refreshStartedAt : loadStartedAt;
-  const elapsedMs = Math.max(0, timerNow - activeStartedAt);
-  const progressRatio = parseProgressFraction(status);
-  const etaText =
-    progressRatio != null && progressRatio > 0.01 && progressRatio < 1
-      ? `Approx ${formatDuration((elapsedMs * (1 - progressRatio)) / progressRatio)} remaining`
-      : `Elapsed ${formatDuration(elapsedMs)}`;
-
-  const showDesktopSidebar = isDesktop && !desktopSidebarCollapsed;
-
-  return (
-    <div style={{ display: "flex", width: "100%", height: "100%" }}>
-      {isDesktop ? (
-        <div
-          className={`desktop-sidebar-shell ${showDesktopSidebar ? "desktop-sidebar-shell-open" : "desktop-sidebar-shell-collapsed"}`}
-          style={{ width: showDesktopSidebar ? panelWidth + 4 : 0 }}
-        >
-          <div className="desktop-sidebar-content">
-            <FileBrowser
-              mapList={mapList}
-              archivedMapList={archivedMapList}
-              tileFiles={tileFiles}
-              currentFile={loading && currentFile?.type !== "help" ? { type: "readme" } : currentFile}
-              onFileSelect={handleFileSelect}
-              width="100%"
-              isMobileOpen={false}
-              onMobileClose={() => setSidebarOpen(false)}
-              loading={loading}
-            />
-          </div>
-          <div
-            className="resize-handle"
-            onMouseDown={showDesktopSidebar ? handleResizeStart : undefined}
-            style={{
-              width: 4,
-              cursor: showDesktopSidebar ? "col-resize" : "default",
-              background: "#2d2d2d",
-              flexShrink: 0,
-              zIndex: 5,
-            }}
-            onMouseEnter={(e) => {
-              if (showDesktopSidebar) e.currentTarget.style.background = "#007acc";
-            }}
-            onMouseLeave={(e) => (e.currentTarget.style.background = "#2d2d2d")}
-          />
-        </div>
-      ) : (
-        <FileBrowser
-          mapList={mapList}
-          archivedMapList={archivedMapList}
-          tileFiles={tileFiles}
-          currentFile={loading && currentFile?.type !== "help" ? { type: "readme" } : currentFile}
-          onFileSelect={handleFileSelect}
-          width={panelWidth}
-          isMobileOpen={sidebarOpen}
-          onMobileClose={() => setSidebarOpen(false)}
-          loading={loading}
-        />
-      )}
-      <div style={{ flex: 1, position: "relative", overflow: "hidden" }}>
-        {isDesktop && (
-          <button
-            className="desktop-sidebar-toggle"
-            type="button"
-            onClick={toggleDesktopSidebar}
-            aria-label={showDesktopSidebar ? "Collapse sidebar" : "Expand sidebar"}
-            title={showDesktopSidebar ? "Collapse" : "Expand"}
-          >
-            <span aria-hidden="true">{showDesktopSidebar ? "❮" : "❯"}</span>
-          </button>
-        )}
-        {/* Mobile hamburger */}
-        <button
-          className="sidebar-toggle"
-          onClick={() => setSidebarOpen(true)}
-          style={{
-            display: "none",
-            position: "absolute",
-            top: 10,
-            left: 10,
-            zIndex: 15,
-            background: "#2a2a2a",
-            color: "#ccc",
-            border: "1px solid #444",
-            borderRadius: 6,
-            padding: "6px 10px",
-            fontSize: 18,
-            cursor: "pointer",
-            fontFamily: "Game, Ubuntu, sans-serif",
-            lineHeight: 1,
-          }}
-        >
-          ☰
-        </button>
-
-        {(loading && currentFile?.type !== "help" && currentFile?.type !== "settings" || !loading && currentFile?.type === "readme") && <ReadmeViewer src="/README.md" />}
-        {(currentFile?.type === "help") && <ReadmeViewer src="/HELP.md" />}
-        {!loading && (currentFile?.type === "map" || currentFile?.type === "archived_map") && mapData && sprites && (
-          <MapCanvas
-            mapData={mapData}
-            sprites={sprites}
-            mobSprites={mobSpritesState}
-            mapKey={currentFile?.type === "archived_map" ? `archived/${currentFile?.id}` : currentFile?.id}
-            onMapChange={handleFileSelect}
-            cameraTarget={cameraTarget}
-            onCameraTargetApplied={() => setCameraTarget(null)}
-          />
-        )}
-        {!loading && currentFile?.type === "tile" && sprites && (
-          <TileViewer tileId={currentFile.id} sprites={sprites} />
-        )}
-        {!loading && currentFile?.type === "tileset" && (
-          <TilesetViewer
-            tileFiles={tileFiles}
-            rawTileset={rawTileset}
-            onRefreshAllTiles={handleRefreshAllTiles}
-          />
-        )}
-        {currentFile?.type === "settings" && (
-          <SettingsViewer />
-        )}
-        {!loading && currentFile?.type === "maplist" && (
-          <MapListViewer
-            mapList={mapList}
-            archivedMapList={archivedMapList}
-            mapListLastFetched={mapListLastFetched}
-            onFileSelect={handleFileSelect}
-            onRefreshAllMaps={handleRefreshAllMaps}
-          />
-        )}
-        {(refreshing || (loading && !backgroundLoadMode)) && (
-          <div className="loading-overlay" role="status" aria-live="polite">
-            <div className="loading-panel">
-              <div className="loading-spinner" aria-hidden="true" />
-              <div className="loading-title">
-                {loading ? "Loading map assets..." : "Refreshing content..."}
-              </div>
-              <div className="loading-status">{status}</div>
-              <div className="loading-eta">{etaText}</div>
-              {loading && (
-                <>
-                  <div className="loading-hint">
-                    First load may take a moment. Cached data will be much faster next time.
-                  </div>
-                  <button
-                    className="loading-link-btn"
-                    type="button"
-                    onClick={() => setBackgroundLoadMode(true)}
-                  >
-                    Load in background
-                  </button>
-                </>
-              )}
-            </div>
-          </div>
-        )}
-        {loading && backgroundLoadMode && (
-          <button
-            type="button"
-            className="background-loading-chip"
-            onClick={() => setBackgroundLoadMode(false)}
-            aria-label="Show loading progress"
-          >
-            Loading in background... {etaText} (view progress)
-          </button>
-        )}
-      </div>
-    </div>
-  );
+    return () => {
+      controller.abort();
+      generation.current++;
+    };
+  }, [manifest, version]);
+  useEffect(() => {
+    if (!provider || !selected) return;
+    const token = ++request.current;
+    setView(null);
+    setError('');
+    setPreview(null);
+    async function load() {
+      setStatus(`Preparing ${selected}…`);
+      const prepared = await prepareMap(provider, selected);
+      const sprites = new Map();
+      const canvases = new Map();
+      let count = 0;
+      for (const [path, def] of prepared.images) {
+        if (token !== request.current) return;
+        const svg = await provider.text(path);
+        const rasterLimit = matchMedia("(max-width: 768px)").matches ? 128 : 256;
+        const w = Math.min(def.imagewidth || 512, rasterLimit),
+          h = Math.max(1, Math.round(w * (def.imageheight || 512) / (def.imagewidth || 512)));
+        const canvas = await svgToCanvasImage(svg, w, h);
+        if (!canvas) throw new Error(`SVG decode failed: ${path}`);
+        canvas.renderWidth = (def.imagewidth || 512) * .75;
+        canvas.renderHeight = (def.imageheight || 512) * .75;
+        canvases.set(path, canvas);
+        setStatus(`Decoding map artwork ${++count}/${prepared.images.size}`);
+        await new Promise(r => setTimeout(r, 0));
+      }
+      for (const gid of prepared.used) sprites.set(gid, canvases.get(prepared.definitions.get(gid).image));
+      const id = selected.replace(/^(maps|archived_maps)\//, '').slice(0, -4);
+      setMapRaw(id, prepared.data);
+      const parsed = parseMap(id);
+      if (warpPoint.current) {
+        setCameraTarget(findWarpPointInMap(id, warpPoint.current));
+        warpPoint.current = null;
+      }
+      if (token !== request.current) return;
+      const q = new URLSearchParams(location.search);
+      q.set('version', version);
+      q.set('map', id);
+      history.replaceState(null, '', '?' + q);
+      setView({
+        data: parsed,
+        sprites,
+        key: version + ':' + id,
+        id
+      });
+      setStatus('');
+    }
+    load().catch(e => {
+      if (token === request.current) {
+        setError(e.message);
+        setStatus('');
+      }
+    });
+    return () => {
+      request.current++;
+    };
+  }, [provider, selected, version]);
+  async function downloadGroup(prefix) {
+    try {
+      const zip = new JSZip();
+      for (const path of provider.paths.filter(path => path.startsWith(prefix))) zip.file(path, await provider.blob(path));
+      download(await zip.generateAsync({type: 'blob'}), prefix.replaceAll('/', '') + '.zip');
+    } catch (error) { setError(error.message); }
+  }
+  async function inspect(path) {
+    request.current++;
+    const token = generation.current;
+    setView(null);
+    setSelected('');
+    setStatus('');
+    setError('');
+    try {
+      const text = await provider.text(path);
+      if (token !== generation.current) return;
+      setPreview({
+        path,
+        text
+      });
+      setMenu('preview');
+    } catch (e) {
+      setError(e.message);
+    }
+  }
+  const maps = provider?.paths.filter(p => p.endsWith('.tmj')) || [];
+  const files = provider?.paths.filter(p => /\.(tsj|svg)$/.test(p)) || [];
+  return <div style={{
+    display: 'flex',
+    height: '100dvh',
+    background: '#1a1a1a',
+    color: '#ccc',
+    fontFamily: 'Game, sans-serif'
+  }}>
+ <aside style={{
+      width: 240,
+      minWidth: 160,
+      maxWidth: '40vw',
+      overflow: 'auto',
+      padding: 12,
+      background: '#202020'
+    }}>
+ <strong>FlorrMapBrowser</strong><p><select aria-label="Map version" style={{
+          width: '100%'
+        }} value={version} onChange={e => {
+          setMenu('map');
+          setVersion(e.target.value);
+        }}>{manifest?.versions.map(v => <option key={v.id} value={v.id}>{v.label || v.date || v.id.split('-').slice(0, 3).join('-')}</option>)}<option value="legacy">Legacy maps</option></select></p>
+ <small title={version}>Extraction date: {manifest?.versions.find(v => v.id === version)?.date || 'unknown'}</small>
+ <p><button onClick={() => setMenu('readme')}>README</button> <button onClick={() => setMenu('help')}>Help</button> <button onClick={() => setMenu('settings')}>Settings</button></p>
+ <p><button disabled={!provider} onClick={async () => {
+          try {
+            download(await provider.blob(selected), selected.split('/').pop());
+          } catch (e) {
+            setError(e.message);
+          }
+        }}>Download selected map</button></p>
+ {version !== 'legacy' && <a href={base + 'manual/' + version + '.zip'} download>Download original ZIP</a>}
+ <p><button onClick={() => navigator.clipboard.writeText(location.href)}>Copy share link</button></p><h4>Maps</h4><button disabled={!provider} onClick={()=>downloadGroup(version === "legacy" ? "archived_maps/" : "maps/")}>Download maps folder</button>{maps.map(p => <button key={p} style={{
+        display: 'block',
+        width: '100%',
+        textAlign: 'left',
+        background: p === selected ? '#094771' : undefined
+      }} onClick={() => {
+        setMenu('map');
+        setSelected(p);
+      }}>{p.replace(/^(maps|archived_maps)\//, '')}</button>)}
+ <h4>Assets</h4><button disabled={!provider} onClick={()=>downloadGroup("tiles/")}>Download tiles folder</button>{files.map(p => <button key={p} style={{
+        display: 'block',
+        width: '100%',
+        textAlign: 'left',
+        overflowWrap: 'anywhere'
+      }} onClick={() => inspect(p)}>{p}</button>)}
+ </aside><main style={{
+      flex: 1,
+      minWidth: 0,
+      position: 'relative',
+      overflow: 'auto'
+    }}>
+ {status && <p role="status">{status}</p>}{error && <p role="alert" style={{
+        color: '#ffaaaa',
+        padding: 20
+      }}>{error}</p>}
+ {menu === 'readme' ? <ReadmeViewer src={base + 'README.md'} /> : menu === 'help' ? <ReadmeViewer src={base + 'HELP.md'} /> : menu === 'settings' ? <SettingsViewer /> : preview ? <div style={{
+        padding: 20
+      }}><h3>{preview.path}</h3><button onClick={() => download(new Blob([preview.text]), preview.path.split('/').pop())}>Download file</button>{preview.path.endsWith('.svg') ? <SvgPreview text={preview.text} /> : <pre style={{
+          whiteSpace: 'pre-wrap'
+        }}>{preview.text}</pre>}</div> : view && <><small style={{
+          position: 'absolute',
+          zIndex: 3
+        }}>Biome species lists use current reference metadata. Legacy artwork has verified GID coverage; historical visual fidelity is not fully verified.</small><MapCanvas key={view.key} mapData={view.data} sprites={view.sprites} mobSprites={emptyMobSprites} mapKey={view.key} mapId={view.id} hasMap={id => provider.has("maps/" + id + ".tmj")} cameraTarget={cameraTarget} onCameraTargetApplied={() => setCameraTarget(null)} onMapChange={f => {
+          warpPoint.current = f.warpPoint;
+          setCameraTarget(f.cameraTarget || null);
+          setSelected('maps/' + f.mapId + '.tmj');
+        }} /></>}
+ </main></div>;
+}
+function SvgPreview({
+  text
+}) {
+  const [url, setUrl] = useState('');
+  useEffect(() => {
+    const u = URL.createObjectURL(new Blob([text], {
+      type: 'image/svg+xml'
+    }));
+    setUrl(u);
+    return () => URL.revokeObjectURL(u);
+  }, [text]);
+  return <img src={url} alt="Archive SVG" style={{
+    maxWidth: '100%',
+    maxHeight: '75vh'
+  }} />;
 }

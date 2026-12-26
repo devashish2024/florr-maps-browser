@@ -5,6 +5,7 @@ import reactRefresh from 'eslint-plugin-react-refresh'
 
 export default [
   { ignores: ['dist'] },
+  { files: ['scripts/**/*.mjs', 'tests/**/*.mjs'], languageOptions: {globals: globals.node} },
   {
     files: ['**/*.{js,jsx}'],
     languageOptions: {

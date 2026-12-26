@@ -8,8 +8,8 @@ uniform vec2 resolution;
 uniform vec4 data;
 uniform vec3 offset;
 void main() {
-  vec2 pixelStart = floor((data.xy * data.zw - offset.xy) / offset.z + 0.5);
-  vec2 pixelEnd   = floor(((data.xy + 1.0) * data.zw - offset.xy) / offset.z + 0.5);
+  vec2 pixelStart = floor((data.xy - offset.xy) / offset.z + 0.5);
+  vec2 pixelEnd   = floor((data.xy + data.zw - offset.xy) / offset.z + 0.5);
 
   float t = (coord.x + 1.0) * 0.5;
   float s = 1.0 - (coord.y + 1.0) * 0.5;
@@ -39,16 +39,9 @@ void main() {
     hori ? -1.0 : 1.0,
     vert ? -1.0 : 1.0
   );
-  if (diag) {
-    vec2 rot = vec2(-1.0, 0.0);
-    position = vec2(
-      position.x * rot.y + position.y * rot.x,
-      position.y * rot.y - position.x * rot.x
-    );
-    position *= vec2(flip.y, -flip.x);
-  } else {
-    position *= flip;
-  }
+  if (hori) position.x = 1.0 - position.x;
+  if (vert) position.y = 1.0 - position.y;
+  if (diag) position = position.yx;
   position.y = 1.0 - position.y;
   color = texture(tex, position);
 }`;
@@ -62,6 +55,7 @@ export class TileRenderer {
 
     this.gl = gl;
     this.textures = new Map();
+    this.sizes = new Map();
     this._setup(sprites);
     this.resize(width, height);
   }
@@ -110,7 +104,14 @@ export class TileRenderer {
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
       this.textures.set(id, texture);
+      this.sizes.set(id, [sprite.renderWidth || sprite.width, sprite.renderHeight || sprite.height]);
     }
+  }
+
+  dispose() {
+    for (const texture of this.textures.values()) this.gl.deleteTexture(texture);
+    this.gl.getExtension("WEBGL_lose_context")?.loseContext();
+    this.textures.clear();
   }
 
   resize(width, height) {
@@ -121,10 +122,10 @@ export class TileRenderer {
     gl.uniform2f(this.uResolution, width, height);
   }
 
-  render(scale, x, y, w, h, gw, gh, wf, hf, tileW, tileH, layers, firstId) {
+  render(scale, x, y, w, h, gw, gh, wf, hf, tileW, tileH, layers) {
     const maxX = clamp2(gw - 1, ((x + w) * wf) | 0);
-    const minX = clamp2(gw - 1, (x * hf) | 0);
-    const maxY = clamp2(gh - 1, ((y + h) * wf) | 0);
+    const minX = clamp2(gw - 1, (x * wf) | 0);
+    const maxY = clamp2(gh - 1, ((y + h) * hf) | 0);
     const minY = clamp2(gh - 1, (y * hf) | 0);
 
     const gl = this.gl;
@@ -144,7 +145,7 @@ export class TileRenderer {
 
         for (let li = 0; li < layers.length; li++) {
           const layer = layers[li];
-          if (!layer.data) continue;
+          if (!layer.data || layer.visible === false) continue;
 
           const tid = layer.data[index];
           if (!tid) continue;
@@ -154,7 +155,7 @@ export class TileRenderer {
           const isDiag = (tid & FLIP_DIAGONAL) !== 0 ? 1 : 0;
           const id = tid & ~(FLIP_HORIZONTAL | FLIP_VERTICAL | FLIP_DIAGONAL);
 
-          const texture = this.textures.get(id - firstId);
+          const texture = this.textures.get(id);
           if (!texture) continue;
 
           // ✅ bind only if changed
@@ -177,7 +178,9 @@ export class TileRenderer {
             lastD = isDiag;
           }
 
-          gl.uniform4f(this.uData, tx, ty, tileW, tileH);
+          const [sw, sh] = this.sizes.get(id);
+          const drawW = isDiag ? sh : sw, drawH = isDiag ? sw : sh;
+          gl.uniform4f(this.uData, tx * tileW, ty * tileH + tileH - drawH, drawW, drawH);
 
           gl.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0);
         }

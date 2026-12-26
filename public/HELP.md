@@ -55,3 +55,10 @@ Need help using FlorrMapBrowser? Here's a quick guide.
 Join our Discord community for support, suggestions, and updates:
 
 **[Join Discord](https://mobs.ashish.top/discord)**
+
+## Map versions
+Select an extraction date in the sidebar. Maps and assets belong to that version. Copy share link preserves the version and map. Select Legacy maps for the separate historical collection. Asset previews and original-file downloads are local. Biome species lists use current reference metadata.
+
+## Adding a new map version
+
+Snapshots are generated with a privately maintained extraction utility whose source is not included here. Place its ZIP in `public/manual/` unchanged, register the filename stem in `versions.json`, and change `latest` only when publishing a new default. Run `npm run validate:manual`, `npm test`, and `npm run build` before committing and publishing. See README for older versions, same-day updates, removal and cache troubleshooting.

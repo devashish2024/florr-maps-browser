@@ -1,0 +1,1 @@
+Legacy artwork copied from the adjacent original client asset/map/tiles tree. a.tmj and battle_royale.tmj match that tree byte-for-byte. All six maps pass GID/reference coverage; visual fidelity of pvp_1, pvp_2, pvp_3 and sewers_old remains unverified. No versioned WASM tiles are substituted.

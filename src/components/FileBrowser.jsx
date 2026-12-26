@@ -6,13 +6,13 @@ import { getMapSource } from "../lib/maploader.js";
 const FILE_URLS = {
   readme: null,
   help: null,
-  tileset: "https://florr.io/static/tiles/tileset.tsj",
-  maplist: "https://florr.io/static/i18n/en_US/maps.txt",
+  tileset: "",
+  maplist: "",
   map: (id) => getMapSource(id) === "manual"
-    ? `/manual_maps/${id}.tmj`
-    : `https://florr.io/static/maps/${id}.tmj`,
+    ? `/manual/${id}.tmj`
+    : `${id}.tmj`,
   archived_map: (id) => `/archived_maps/${id}.tmj`,
-  tile: (name) => `https://florr.io/static/tiles/${name}`,
+  tile: (name) => `${name}`,
 };
 
 function getFileUrl(file) {
@@ -184,8 +184,8 @@ function collectFolderFiles(node) {
     return [{
       name: `${node.map.id}.tmj`,
       url: node.map.source === "manual"
-        ? `/manual_maps/${node.map.id}.tmj`
-        : `https://florr.io/static/maps/${node.map.id}.tmj`,
+        ? `/manual/${node.map.id}.tmj`
+        : `${node.map.id}.tmj`,
     }];
   }
 
@@ -427,7 +427,7 @@ export default function FileBrowser({ mapList, archivedMapList, tileFiles, curre
                 onToggle={() => setMapsExpanded(!mapsExpanded)}
                 onContextMenu={(e) => openFolderContextMenu(e, "maps", sortedMaps.filter(m => !m.disabled).map(m => ({
                   name: `${m.id}.tmj`,
-                  url: m.source === "manual" ? `/manual_maps/${m.id}.tmj` : `https://florr.io/static/maps/${m.id}.tmj`,
+                  url: m.source === "manual" ? `/manual/${m.id}.tmj` : `${m.id}.tmj`,
                 })))}
               />
               {/* maps/archived/ folder - nested under maps */}
@@ -470,7 +470,7 @@ export default function FileBrowser({ mapList, archivedMapList, tileFiles, curre
                 name="tiles"
                 expanded={tilesExpanded}
                 onToggle={() => setTilesExpanded(!tilesExpanded)}
-                onContextMenu={(e) => openFolderContextMenu(e, "tiles", tileFiles.map(t => ({ name: t.name, url: `https://florr.io/static/tiles/${t.name}` })))}
+                onContextMenu={(e) => openFolderContextMenu(e, "tiles", tileFiles.map(t => ({ name: t.name, url: `${t.name}` })))}
               />
               {tilesExpanded &&
                 tileFiles.map((t) => (

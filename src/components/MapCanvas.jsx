@@ -28,7 +28,7 @@ const getTooltipLine = (entry) => {
 // Dev flower rendering size (in world units)
 const DEV_FLOWER_SIZE = 100;
 
-export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, onMapChange, cameraTarget, onCameraTargetApplied }) {
+export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId = mapKey, hasMap = isMapLoaded, onMapChange, cameraTarget, onCameraTargetApplied }) {
   const canvasRef = useRef(null);
   const containerRef = useRef(null);
   const stateRef = useRef(null);
@@ -252,6 +252,7 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, onMapC
       goTo(mapData.width * 0.5, mapData.height * 0.5);
     };
 
+    if (firstMapRef.current && cameraTarget) firstMapRef.current = false;
     if (firstMapRef.current) {
       firstMapRef.current = false;
       let restored = false;
@@ -572,11 +573,18 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, onMapC
 
         // Special sprites
         for (const s of mapData.specialSprites) {
-          const sprite = sprites.get(s.id - mapData.firstGid);
+          const sprite = sprites.get(s.id & 0x1fffffff);
           if (!sprite) continue;
           octx.save();
           octx.translate(s.x, s.y);
-          octx.drawImage(sprite, 0, -s.height, s.width, s.height);
+          octx.rotate((s.rotation || 0) * Math.PI / 180);
+          const h = !!(s.id & 0x80000000), v = !!(s.id & 0x40000000), d = !!(s.id & 0x20000000);
+          octx.translate(s.width / 2, -s.height / 2);
+          octx.scale(s.width, s.height);
+          if (h) octx.scale(-1, 1);
+          if (v) octx.scale(1, -1);
+          if (d) octx.transform(0, 1, 1, 0, 0, 0);
+          octx.drawImage(sprite, -.5, -.5, 1, 1);
           octx.restore();
         }
 
@@ -592,7 +600,7 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, onMapC
         };
 
         // Helper function to look up tile name by gid
-        const getTileNameByGid = (tileId) => {
+        const GetTileNameByGid = (tileId) => {
           for (const tileset of mapData.data.tilesets || []) {
             if (tileset.tiles) {
               const localId = tileId - (tileset.firstgid ?? 1);
@@ -848,7 +856,7 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, onMapC
             // - Must have both "map" and "warpPoint" properties
             // - Map must be different from current map
             // - Map must be loaded
-            const canInteract = warp.map && warp.warpPoint && warp.map !== mapKey && isMapLoaded(warp.map);
+            const canInteract = warp.map && warp.warpPoint && warp.map !== mapId && hasMap(warp.map);
 
             // Set pressed warp ID if this warp is colliding, mouse is down, and can interact
             if (collision && st.warpPressedDown && warp.warpType === "warp" && canInteract) {
@@ -874,7 +882,7 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, onMapC
                 if (warp.warpPoint) {
                   cameraTarget = findWarpPointInMap(warp.map, warp.warpPoint);
                 }
-                onMapChange?.({ mapId: warp.map, cameraTarget });
+                onMapChange?.({ mapId: warp.map, cameraTarget, warpPoint: warp.warpPoint });
                 st.warpHoverMap.delete(warp.id); // Reset after activation
                 st.warpPressedId = null; // Clear pressed state
               }
@@ -1093,7 +1101,6 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, onMapC
         for (let word of words) {
           // Check if word itself is too long and needs to be broken on delimiters
           while (word && uctx.measureText(word).width > maxWidth) {
-            let broken = false;
 
             // Try breaking on semicolons (for mobs lists)
             if (word.includes(";")) {
@@ -1114,7 +1121,6 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, onMapC
                     if (currentLine) lines.push(currentLine);
                     currentLine = parts[i] + (i < parts.length - 1 ? ";" : "");
                   }
-                  broken = true;
                 }
               }
               if (segment) {
@@ -1301,6 +1307,8 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, onMapC
 
     return () => {
       cancelAnimationFrame(st.animId);
+      st.renderer?.dispose();
+      st.renderer = null;
       observer.disconnect();
       removeEventListener("mousemove", onMouseMove);
       removeEventListener("mouseup", onMouseUp);

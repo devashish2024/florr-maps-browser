@@ -168,7 +168,7 @@ export const parseMap = (mapId) => {
         const h = (obj.height ?? 1) * 0.75;
 
         if (obj.gid) {
-          specialSprites.push({ x: obj.x, y: obj.y, width: w, height: h, id: obj.gid });
+          specialSprites.push({ x: obj.x, y: obj.y, width: w, height: h, id: obj.gid, rotation: obj.rotation || 0 });
           continue;
         }
 
