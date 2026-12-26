@@ -172,9 +172,9 @@ export default function App() {
           })
         );
         if (cancelled) return;
-        const checkedMeta = mapResults
-          .map((r, i) => r.status === "fulfilled" ? r.value : { ...meta[i], ok: false, disabled: true, fetched: true })
-          .filter((m) => !m.candidate || m.ok); // Hide failed auto-discovered candidates
+        const checkedMeta = mapResults.map((r, i) =>
+          r.status === "fulfilled" ? r.value : { ...meta[i], ok: false, disabled: true, fetched: true }
+        );
         setMapList(checkedMeta);
 
         // 4. Determine start map
@@ -350,9 +350,9 @@ export default function App() {
         };
       })
     );
-    const updated = results
-      .map((r, i) => r.status === "fulfilled" ? r.value : { ...mapList[i], ok: false, disabled: true, fetched: true })
-      .filter((m) => !m.candidate || m.ok); // Hide failed auto-discovered candidates
+    const updated = results.map((r, i) =>
+      r.status === "fulfilled" ? r.value : { ...mapList[i], ok: false, disabled: true, fetched: true }
+    );
     setMapList(updated);
     setRefreshing(false);
     setRefreshStartedAt(null);

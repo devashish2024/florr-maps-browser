@@ -96,24 +96,11 @@ export const loadMapList = async (onStatus) => {
     if (id) ids.add(id);
   }
 
-  ids.add(`br/${PYRAMID_MAP_ID}`);
   ids.add(PYRAMID_MAP_ID);
-
-  // Auto-discover BR (Rift) variants for every base map
-  const brCandidates = new Set();
-  for (const id of ids) {
-    if (!id.startsWith("br/") && id !== PYRAMID_MAP_ID) {
-      const brId = `br/${id}`;
-      if (!ids.has(brId)) brCandidates.add(brId);
-    }
-  }
 
   const meta = [];
   for (const id of ids) {
     meta.push({ id, name: toMapName(id), ok: false, fetched: false });
-  }
-  for (const id of brCandidates) {
-    meta.push({ id, name: toMapName(id), ok: false, fetched: false, candidate: true });
   }
 
   for (const manualMap of manualMaps) {

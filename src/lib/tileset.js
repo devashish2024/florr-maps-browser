@@ -2,7 +2,8 @@ import { fetchText, fetchTextWithMeta } from "./proxy.js";
 
 const TILESET_URL = "https://florr.io/static/tiles/tileset.tsj";
 const TILES_BASE_URL = "https://florr.io/static/tiles";
-const ONE_YEAR_MS = 365 * 24 * 60 * 60 * 1000;
+const TILE_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const TILE_CACHE_VERSION = "v2";
 
 let tilesetLastFetched = null;
 
@@ -15,8 +16,8 @@ export const loadTiles = async (onStatus, skipCache) => {
   let lastFetched;
   try {
     ({ text: raw, lastFetched } = await fetchTextWithMeta(TILESET_URL, skipCache, {
-      ttlMs: ONE_YEAR_MS,
-      cacheKey: "tileset.tsj",
+      ttlMs: TILE_CACHE_TTL_MS,
+      cacheKey: `tileset:${TILE_CACHE_VERSION}`,
     }));
   } catch (officialError) {
     try {
@@ -47,8 +48,8 @@ export const loadTiles = async (onStatus, skipCache) => {
       let svg;
       try {
         svg = await fetchText(url, skipCache, {
-          ttlMs: ONE_YEAR_MS,
-          cacheKey: `tile:${image}`,
+          ttlMs: TILE_CACHE_TTL_MS,
+          cacheKey: `tile:${TILE_CACHE_VERSION}:${image}`,
         });
       } catch (officialError) {
         try {
@@ -67,6 +68,11 @@ export const loadTiles = async (onStatus, skipCache) => {
     if (result.status !== "fulfilled") return;
     fetchedSvg.set(result.value.image, result.value.svg);
   });
+
+  const missingImages = uniqueImages.filter((image) => !fetchedSvg.has(image));
+  if (missingImages.length > 0) {
+    console.warn(`Tile assets unavailable: ${missingImages.length}/${uniqueImages.length}`, missingImages);
+  }
 
   const tiles = new Map();
   const tileFileEntries = [];
