@@ -128,3 +128,16 @@ selected provider. Legacy notices are contextual, not viewport overlays.
 `public/mobs/manifest.json` records local SVGs for all 79 mob IDs in this viewer's catalog. 68 were copied from the original source tree; the remaining 11 were
 downloaded from the previously used numeric SVG endpoint. No mob graphics are
 requested from the game at runtime.
+
+## Performance and zoom controls
+
+The existing status bar includes a logarithmic zoom slider and percentage beside
+its +/- buttons. Wheel, pinch, keyboard +/- and the slider share the same camera
+limits. Map revisits reuse bounded, version-aware map/artwork caches; uncached
+maps show local progress while the current view remains available.
+
+Run `npm run profile:maps` for reproducible draw-submission counts. See
+[the performance audit](docs/performance-audit.md) for cache limits, development
+console counters and manual browser profiling instructions. Submission counts
+are not measured browser FPS. Snapshot registration and private extraction
+utility requirements remain unchanged.

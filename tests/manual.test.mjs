@@ -122,23 +122,25 @@ test('all eight Tiled inverse UV transforms agree with top-left coordinate math'
   actual.forEach((n,j)=>assert.ok(Math.abs(n-expected[i][j])<1e-12));
  }
 });
-test('WebGL submits cell-sized quads and releases textures/context on disposal (mock GL)',async()=>{
+test('WebGL uploads cell geometry once, batches draws and disposes its resources (recording GL)',async()=>{
  const {TileRenderer}=await import('../src/lib/renderer.js');
- const calls={};let textures=0;
- const gl=new Proxy({}, {get:(_,name)=>{
-  if(typeof name==='string'&&/^[A-Z_0-9]+$/.test(name))return 1;
-  if(name==='getExtension')return ()=>({loseContext:()=>{calls.lost=(calls.lost||0)+1;}});
-  return (...args)=>{(calls[name]??=[]).push(args);if(name==='getUniformLocation')return args[1];if(name==='createTexture')return {id:++textures};return {};};
- }});
- const original=globalThis.OffscreenCanvas;
- globalThis.OffscreenCanvas=class{getContext(){return gl;}};
- try{
+ const {withRecordingCanvas}=await import('../scripts/lib/recording-gl.mjs');
+ await withRecordingCanvas(async contexts=>{
   const r=new TileRenderer(800,600,new Map([[1,{width:128,height:64}]]));
-  r.render(1,0,0,768,384,2,1,1/384,1/384,384,384,[{width:2,height:1,data:[1,1]}]);
-  const quads=calls.uniform4f.filter(a=>a[0]==='data').map(a=>a.slice(1));
-  assert.deepEqual(quads,[[0,0,384,384],[384,0,384,384]]);
-  r.dispose();assert.equal(calls.deleteTexture.length,1);assert.equal(calls.lost,1);assert.equal(r.textures.size,0);
- }finally{if(original===undefined)delete globalThis.OffscreenCanvas;else globalThis.OffscreenCanvas=original;}
+  const layers=[{width:2,height:1,data:[1,1]}];
+  r.render(1,0,0,768,384,2,1,1/384,1/384,384,384,layers);
+  const calls=contexts[0].calls;
+  assert.equal(contexts[0].contextOptions.preserveDrawingBuffer,true);
+  const geometry=calls.bufferData.find(a=>a[1].length===18)[1];
+  assert.deepEqual([...geometry.slice(0,4)],[0,0,384,384]);
+  assert.deepEqual([...geometry.slice(9,13)],[384,0,384,384]);
+  assert.equal(r.stats.drawCalls,1);
+  assert.deepEqual(calls.drawArraysInstanced[0],['TRIANGLE_STRIP',0,4,2]);
+  const uploads=calls.bufferData.length;
+  r.render(1,0,0,768,384,2,1,1/384,1/384,384,384,layers);
+  assert.equal(r.stats.drawCalls,0);assert.equal(calls.bufferData.length,uploads);
+  r.dispose();assert.equal(calls.deleteTexture.length,1);assert.equal(calls.lost.length,1);assert.equal(r.cache.entries.size,0);
+ });
 });
 
 test('asymmetric landmarks round-trip all flags and reproduce the original shader algebra', async () => {

@@ -125,8 +125,9 @@ visual correctness; manual acceptance remains required before committing.
 - `scripts/trace-tile.mjs`: development-only cell trace CLI.
 - `docs/rendering-audit.md`: findings, evidence, limitations and manual checks.
 
-The worktree also contains the earlier uncommitted UI/mob-artwork corrections;
-those are preserved. No files were staged or committed in this pass.
+The approved rendering/UI/mob-artwork corrections are preserved in baseline
+commit `357a67d7acb20af49ab077a011b6a65218fab616`. Later performance work is
+separate and documented in [the performance audit](performance-audit.md).
 
 Validation at completion: 20 functional tests passed; production build and its
 manual archive validation passed (30 snapshot maps, ZIP integrity and 79 local

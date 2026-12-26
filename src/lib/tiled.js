@@ -147,8 +147,11 @@ export const parseMap = (mapId) => {
   const raw = getMapRaw(mapId);
   if (!raw) throw new Error(`Map not found: ${mapId}`);
 
-  const data = JSON.parse(raw);
+  return parseMapData(JSON.parse(raw));
+};
 
+// Called once per prepared map; Path2D and scaled object metadata are cached.
+export const parseMapData = (data) => {
   const mobSpawners = [];
   const checkPoints = [];
   const specialSprites = [];

@@ -7,11 +7,11 @@ import MapListViewer from "./components/MapListViewer.jsx";
 import TilesetViewer from "./components/TilesetViewer.jsx";
 import SettingsViewer from "./components/SettingsViewer.jsx";
 import { toMapName, compareMeta } from "./lib/maplist.js";
-import { parseMap } from "./lib/tiled.js";
+import { parseMapData } from "./lib/tiled.js";
 import { svgToCanvasImage, imageUrlToCanvas } from "./lib/svgrender.js";
 import "./App.css";
-import { zipProvider, staticProvider, validateManifest, prepareMap } from './lib/archive.js';
-import { setMapRaw, clearMaps, findWarpPointInMap } from './lib/maploader.js';
+import { staticProvider, validateManifest } from './lib/archive.js';
+import { MapAssets, ArchiveAssets } from './lib/assets.js';
 const base = import.meta.env.BASE_URL;
 const LEGACY_IDS = ['a', 'battle_royale', 'pvp_1', 'pvp_2', 'pvp_3', 'sewers_old'];
 const NAMED_MOB_SVG_SOURCES = new Map([["dummy", "/special/dummy.svg"], ["crystal", "/special/crystal.svg"], ["oracle", "/special/oracle.svg"], ["trader", "/special/trader.svg"], ["titan", "/special/titan.svg"], ["dev", "/special/dev.png"]]);
@@ -90,8 +90,13 @@ export default function App() {
   const [tilesetFiles, setTilesetFiles] = useState([]);
   const [error, setError] = useState('');
   const sequence = useRef(0);
-  const currentProvider = useRef(null);
+  const assets = useRef(null);
+  if (!assets.current) assets.current = {maps:new MapAssets(),archives:new ArchiveAssets()};
   const requestedFile = useRef(currentFile);
+  useEffect(() => {
+    const owned = assets.current;
+    return () => {owned.maps.clear();owned.archives.clear();};
+  }, []);
   useEffect(() => {
     if (!loading && !refreshing) return;
     const intervalId = setInterval(() => setTimerNow(Date.now()), 1000);
@@ -141,6 +146,7 @@ export default function App() {
     if (file.type === 'tileset' && !file.path) file.path = tilesetFiles[0];
     const token = ++sequence.current;
     setError('');
+    setStatus('Preparing selected content...');
     setRefreshing(true);
     setRefreshStartedAt(Date.now());
     try {
@@ -148,30 +154,23 @@ export default function App() {
         const p = file.type === 'archived_map' ? legacyProvider : provider;
         if (!p) throw new Error('Assets are still loading');
         const path = (file.type === 'archived_map' ? 'archived_maps/' : 'maps/') + file.id + '.tmj';
-        const prepared = await prepareMap(p, path);
-        const tileSprites = new Map();
-        let done = 0;
-        const decoded = new Map();
-        for (const [path, def] of prepared.images) {
-          if (token !== sequence.current) return;
-          const width = Math.min(def.imagewidth || 512, 512),
-            height = Math.max(1, Math.round(width * (def.imageheight || 512) / (def.imagewidth || 512)));
-          const canvas = await svgToCanvasImage(await p.text(path), width, height);
-          if (!canvas) throw new Error(`SVG decoding failed: ${path}`);
-          decoded.set(path, canvas);
-          setStatus(`Loading tiles... ${++done}/${prepared.images.size}`);
-          await new Promise(resolve => setTimeout(resolve, 0));
-        }
-        for (const gid of prepared.used) tileSprites.set(gid, decoded.get(prepared.definitions.get(gid).image));
+        let lastProgress = 0;
+        const {data,sprites:tileSprites} = await assets.current.maps.load(p,path,svgToCanvasImage,parseMapData,{
+          cancelled:()=>token!==sequence.current,
+          progress:(done,total)=>{
+            const now=performance.now();
+            if(token===sequence.current && (done===total || now-lastProgress>=75)) {
+              lastProgress=now;setStatus(`Loading tiles... ${done}/${total}`);
+            }
+          }
+        });
         if (token !== sequence.current) return;
-        setMapRaw(p.id + ':' + file.id, prepared.data);
-        const data = parseMap(p.id + ':' + file.id);
-        setCameraTarget(input.warpPoint ? findWarpPointInMap(p.id + ':' + file.id, input.warpPoint) : input.cameraTarget || null);
+        const warp = input.warpPoint ? data.warps.find(w=>w.name===input.warpPoint && w.warpType==='warp_destination') || data.warps.find(w=>w.name===input.warpPoint) : null;
+        setCameraTarget(warp ? {x:warp.x+warp.width/2,y:warp.y+warp.height/2} : input.cameraTarget || null);
         setSprites(tileSprites);
         setMapData(data);
       } else if (file.type === 'tile') {
-        const blob = await readFile(file.tileName || file.id);
-        const canvas = await svgToCanvasImage(await blob.text(), 512, 512);
+        const canvas = await assets.current.maps.image(provider,file.tileName || file.id,{imagewidth:512,imageheight:512},svgToCanvasImage);
         if (!canvas) throw new Error('Tile preview unavailable');
         if (token !== sequence.current) return;
         setSprites(new Map([[file.id, canvas]]));
@@ -195,7 +194,7 @@ export default function App() {
     } finally {
       if (token === sequence.current) setRefreshing(false);
     }
-  }, [provider, legacyProvider, currentFile, readFile, shareFile, tilesetFiles]);
+  }, [provider, legacyProvider, currentFile, shareFile, tilesetFiles]);
   const selectionHandler = useRef(handleFileSelect);
   selectionHandler.current = handleFileSelect;
   useEffect(() => {
@@ -251,22 +250,12 @@ export default function App() {
     setError('');
     setMapData(null);
     setSprites(null);
-    clearMaps();
-    currentProvider.current?.dispose();
     setProvider(null);
     (async () => {
       if (!manifest.versions.some(v => v.id === version)) throw new Error('Requested version is not registered');
       setStatus('Downloading selected archive...');
-      const response = await fetch(base + 'manual/' + version + '.zip', {
-        signal: controller.signal
-      });
-      if (!response.ok) throw new Error('Archive unavailable: ' + response.status);
-      const p = await zipProvider(new Uint8Array(await response.arrayBuffer()), version);
-      if (cancelled) {
-        p.dispose();
-        return;
-      }
-      currentProvider.current = p;
+      const p = await assets.current.archives.load(version,base+'manual/'+version+'.zip',{signal:controller.signal});
+      if (cancelled) return;
       const maps = p.paths.filter(path => path.startsWith('maps/') && path.endsWith('.tmj')).map(path => ({
         id: path.slice(5, -4),
         name: toMapName(path.slice(5, -4)),
@@ -403,6 +392,7 @@ export default function App() {
     } : currentFile} onFileSelect={handleFileSelect} width={panelWidth} isMobileOpen={sidebarOpen} onMobileClose={() => setSidebarOpen(false)} loading={loading} versionControl={versionControl} tilesetFiles={tilesetFiles} readFile={readFile} shareFile={shareFile} />}
       <div style={{
       flex: 1,
+      minWidth: 0,
       position: "relative",
       overflow: "hidden"
     }}>
@@ -439,12 +429,12 @@ export default function App() {
 
         {(loading && currentFile?.type !== "help" && currentFile?.type !== "settings" || !loading && currentFile?.type === "readme") && <ReadmeViewer src={base + "README.md"} />}
         {currentFile?.type === "help" && <ReadmeViewer src={base + "HELP.md"} />}
-        {!loading && (currentFile?.type === "map" || currentFile?.type === "archived_map") && mapData && sprites && <MapCanvas mapData={mapData} sprites={sprites} mobSprites={mobSpritesState} key={currentFile?.type === 'archived_map' ? 'legacy' : version} mapKey={(currentFile?.type === 'archived_map' ? 'legacy' : version) + ':' + currentFile?.id} mapId={currentFile?.id} hasMap={id => (currentFile?.type === 'archived_map' ? legacyProvider : provider)?.has((currentFile?.type === 'archived_map' ? 'archived_maps/' : 'maps/') + id + '.tmj')} onMapChange={handleFileSelect} cameraTarget={cameraTarget} onCameraTargetApplied={() => setCameraTarget(null)} />}
+        {!loading && (currentFile?.type === "map" || currentFile?.type === "archived_map") && mapData && sprites && <MapCanvas mapData={mapData} sprites={sprites} mobSprites={mobSpritesState} mapKey={(currentFile?.type === 'archived_map' ? 'legacy' : version) + ':' + currentFile?.id} mapId={currentFile?.id} hasMap={id => (currentFile?.type === 'archived_map' ? legacyProvider : provider)?.has((currentFile?.type === 'archived_map' ? 'archived_maps/' : 'maps/') + id + '.tmj')} onMapChange={handleFileSelect} cameraTarget={cameraTarget} onCameraTargetApplied={() => setCameraTarget(null)} />}
         {!loading && currentFile?.type === "tile" && sprites && <TileViewer tileId={currentFile.id} sprites={sprites} />}
         {!loading && currentFile?.type === "tileset" && <TilesetViewer tileFiles={tileFiles} rawTileset={rawTileset} fileName={currentFile?.path || "tileset.tsj"} onRefreshAllTiles={handleRefreshAllTiles} />}
         {currentFile?.type === "settings" && <SettingsViewer />}
         {!loading && currentFile?.type === "maplist" && <MapListViewer mapList={mapList} archivedMapList={archivedMapList} mapListLastFetched={mapListLastFetched} onFileSelect={handleFileSelect} onRefreshAllMaps={handleRefreshAllMaps} />}
-        {(refreshing || loading && !backgroundLoadMode) && <div className="loading-overlay" role="status" aria-live="polite">
+        {(loading && !backgroundLoadMode) && <div className="loading-overlay" role="status" aria-live="polite">
             <div className="loading-panel">
               <div className="loading-spinner" aria-hidden="true" />
               <div className="loading-title">
@@ -462,6 +452,7 @@ export default function App() {
                 </>}
             </div>
           </div>}
+        {refreshing && !loading && <div className="map-loading-chip" role="status" aria-live="polite">{status}</div>}
         {loading && backgroundLoadMode && <button type="button" className="background-loading-chip" onClick={() => setBackgroundLoadMode(false)} aria-label="Show loading progress">
             Loading in background... {etaText} (view progress)
           </button>}

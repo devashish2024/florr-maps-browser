@@ -70,3 +70,9 @@ export function useSettings() {
         () => _settings,
     );
 }
+
+/** Canvas invalidation without subscribing React to animation frames. */
+export function subscribeSettings(listener) {
+    _listeners.add(listener);
+    return () => _listeners.delete(listener);
+}

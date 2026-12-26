@@ -1,4 +1,5 @@
 import JSZip from 'jszip';
+import { BudgetCache } from './cache.js';
 import { ungzip } from 'pako';
 export const FLAGS = 0xe0000000;
 export const gidValue = value => value >>> 0 & 0x0fffffff;
@@ -62,40 +63,63 @@ export async function zipProvider(bytes, id, integrity = false) {
     checkCRC32: integrity
   });
   const paths = Object.keys(zip.files).filter(p => !zip.files[p].dir);
-  const reads = new Map();
+  const reads = new BudgetCache({maxEntries:1024,maxBytes:8*1024*1024,retainOversized:false});
+  const json = new BudgetCache({maxEntries:64,maxBytes:2*1024*1024,retainOversized:false});
+  const pathSet = new Set(paths);
   return {
     id,
     paths,
-    has: p => paths.includes(p),
+    has: p => pathSet.has(p),
     text(p) {
       if (!zip.file(p)) throw new Error(`Missing asset: ${p}`);
-      if (!reads.has(p)) reads.set(p, zip.file(p).async('string'));
-      return reads.get(p);
+      const cached = reads.get(p);
+      if (cached !== undefined) return Promise.resolve(cached);
+      return zip.file(p).async('string').then(text => reads.set(p,text,text.length*2));
     },
+    async json(p) {
+      const cached = json.get(p);
+      if (cached) return cached;
+      const text = await this.text(p);
+      return json.set(p,JSON.parse(text),text.length*2);
+    },
+    cacheStats: () => ({text:reads.snapshot(),tilesets:json.snapshot()}),
     async blob(p) {
       if (!zip.file(p)) throw new Error(`Missing asset: ${p}`);
       return zip.file(p).async('blob');
     },
     dispose() {
       reads.clear();
+      json.clear();
     }
   };
 }
 export function staticProvider(base, paths) {
+  const reads = new BudgetCache({maxEntries:1024,maxBytes:8*1024*1024,retainOversized:false});
+  const json = new BudgetCache({maxEntries:64,maxBytes:2*1024*1024,retainOversized:false});
+  const pathSet = new Set(paths);
   return {
     id: 'legacy',
     paths,
-    has: p => paths.includes(p),
+    has: p => pathSet.has(p),
     async text(p) {
-      if (!paths.includes(p)) throw new Error('Unknown legacy file');
+      if (!pathSet.has(p)) throw new Error('Unknown legacy file');
+      const cached = reads.get(p);
+      if (cached !== undefined) return cached;
       const r = await fetch(p.startsWith("archived_maps/") ? base + p : base + "legacy/" + p);
       if (!r.ok) throw new Error(`Missing legacy file: ${p}`);
-      return r.text();
+      const text = await r.text();
+      return reads.set(p,text,text.length*2);
     },
     async blob(p) {
       return new Blob([await this.text(p)]);
     },
-    dispose() {}
+    async json(p) {
+      const cached = json.get(p);
+      if (cached) return cached;
+      const text = await this.text(p);
+      return json.set(p,JSON.parse(text),text.length*2);
+    },
+    dispose() { reads.clear();json.clear(); }
   };
 }
 export async function prepareMap(provider, path) {
@@ -109,7 +133,7 @@ export async function prepareMap(provider, path) {
     if (!Number.isInteger(entry.firstgid) || entry.firstgid < 1 || firstgids.has(entry.firstgid)) throw new Error(`Invalid tileset firstgid in ${path}`);
     firstgids.add(entry.firstgid);
     const owner = entry.source ? resolvePath(path, entry.source) : path;
-    const ts = entry.source ? JSON.parse(await provider.text(owner)) : entry;
+    const ts = entry.source ? (provider.json ? await provider.json(owner) : JSON.parse(await provider.text(owner))) : entry;
     if (ts.image) throw new Error(`Atlas tileset unsupported: ${owner}`);
     entry.tiles = (ts.tiles || []).map(tile => ({
       ...tile,

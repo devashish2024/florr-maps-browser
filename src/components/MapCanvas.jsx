@@ -1,3 +1,7 @@
+import { FrameLoop, animationActive } from '../lib/frames.js';
+import { overlayIndex, contains } from '../lib/spatial.js';
+import { sliderToZoom, zoomToSlider, setCameraZoom } from '../lib/zoom.js';
+import { publishPerformance } from '../lib/performance.js';
 import { tileDefinition } from '../lib/tilegeometry.js';
 import { useEffect, useRef, useCallback, useState } from "react";
 import { Camera } from "../lib/camera.js";
@@ -7,7 +11,7 @@ import { darkened } from "../lib/utils.js";
 import { RarityColor, rarityFromId } from "../lib/color.js";
 import { mobmap } from "../lib/mobs.js";
 import { isMapLoaded, findWarpPointInMap } from "../lib/maploader.js";
-import { getSettings } from "../lib/settings.js";
+import { getSettings, subscribeSettings } from "../lib/settings.js";
 
 // Helper to color rarity labels if present in text
 const colorRarityInText = (text) => {
@@ -36,14 +40,19 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
   const containerRef = useRef(null);
   const stateRef = useRef(null);
   const firstMapRef = useRef(true);
-  const mapKeyRef = useRef(mapKey);
   const [zoomLevel, setZoomLevel] = useState(0.25);
   const [cursorX, setCursorX] = useState(0);
   const [cursorY, setCursorY] = useState(0);
   const [tileName, setTileName] = useState("");
   const [minZoom, setMinZoom] = useState(0.0001);
   const [maxZoom] = useState(10);
-  const updateFrequencyRef = useRef(0);
+  const callbacks = useRef(null);
+  callbacks.current = {mapId,hasMap,onMapChange,cameraTarget,onCameraTargetApplied};
+  useEffect(() => { stateRef.current?.invalidate?.(); }, [mobSprites]);
+  useEffect(() => () => {
+    stateRef.current?.renderer?.dispose();
+    if (stateRef.current) stateRef.current.renderer = null;
+  }, []);
 
   // Initialize once
   const initState = useCallback(() => {
@@ -58,7 +67,6 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
       grab: false,
       lastPdist: 0,
       lastTime: 0,
-      animId: 0,
       tooltips: new Map(),
       scale: 1,
       viewW: 1,
@@ -86,7 +94,6 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
   }, []);
 
   useEffect(() => {
-    mapKeyRef.current = mapKey;
     const canvas = canvasRef.current;
     const container = containerRef.current;
     if (!canvas || !container || !mapData || !sprites) return;
@@ -103,6 +110,19 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
       const h = rect.height * devicePixelRatio;
       st.renderer = new TileRenderer(w, h, sprites);
     }
+
+    st.renderer.setSprites(sprites);
+    st.renderer.onInvalidate = () => st.invalidate?.();
+    const overlaySpatial = overlayIndex(mapData);
+    const propertyCache = new WeakMap();
+    const mobFrequencyCache = new WeakMap();
+    const warpPaths = new Map();
+    let overlayViewport = null, visibleOverlays;
+    const wake = () => {
+      if (!frameLoop.pending) st.lastTime = performance.now();
+      frameLoop.invalidate();
+    };
+    st.invalidate = wake;
 
     // Overlay canvas (offscreen 2d for game objects)
     const overlay = new OffscreenCanvas(1, 1);
@@ -149,7 +169,7 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
       const fitValue = isDesktopViewport ? Math.min(fitW, fitH) : Math.max(fitW, fitH);
       const fitPadding = isDesktopViewport ? 0.92 : 0.75;
       const computed = Math.max(0.0001, fitValue * fitPadding);
-      if (mapKey === "hel" || mapKey === "br/hel") return Math.min(computed, 0.03);
+      if (callbacks.current.mapId === "hel" || callbacks.current.mapId === "br/hel") return Math.min(computed, 0.03);
       return computed;
     };
 
@@ -160,7 +180,7 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
     stateRef.current.maxZoom = maxFov;
 
     const clampFov = () => {
-      const mn = minFov();
+      const mn = st.minZoom;
       st.camera.fov = Math.min(maxFov, Math.max(mn, st.camera.fov));
       st.camera.fovR = Math.min(maxFov, Math.max(mn, st.camera.fovR));
     };
@@ -206,11 +226,11 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
     // Auto-zoom to starting checkpoint
     const glideToCheckpoint = () => {
       // Map-specific overrides
-      if (mapKey === "hel" || mapKey === "br/hel") {
+      if (callbacks.current.mapId === "hel" || callbacks.current.mapId === "br/hel") {
         goTo(mapData.width * 0.5, mapData.height * 0.5, 0.03);
         return;
       }
-      if (mapKey === "jungle") {
+      if (callbacks.current.mapId === "jungle") {
         goTo(15000, 10400);
         return;
       }
@@ -255,62 +275,36 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
       goTo(mapData.width * 0.5, mapData.height * 0.5);
     };
 
-    if (firstMapRef.current && cameraTarget) firstMapRef.current = false;
-    if (firstMapRef.current) {
-      firstMapRef.current = false;
-      let restored = false;
+    const initial = firstMapRef.current;
+    firstMapRef.current = false;
+    let restored = false;
+    const target = callbacks.current.cameraTarget;
+    if (!target) {
       try {
-        const saved = localStorage.getItem('camera:' + mapKey);
-        if (saved) {
-          const { x, y, fov } = JSON.parse(saved);
-          if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(fov) && fov > 0) {
-            st.camera.x = x;
-            st.camera.y = y;
-            st.camera.fov = fov;
-            st.camera.rx = x;
-            st.camera.ry = y;
-            st.camera.fovR = fov;
-            clampFov();
-            updateGameScale(st.camera.fovR);
-            clampViewerCenter();
-            restored = true;
-          }
+        const saved = JSON.parse(localStorage.getItem('camera:' + mapKey) || 'null');
+        if (saved && [saved.x,saved.y,saved.fov].every(Number.isFinite) && saved.fov > 0) {
+          st.camera.x = st.camera.rx = saved.x;
+          st.camera.y = st.camera.ry = saved.y;
+          st.camera.fov = st.camera.fovR = saved.fov;
+          restored = true;
         }
-      } catch { /* ignore */ }
-      if (!restored) glideToCheckpoint();
-      st.wrapAlpha = 1.0;
-    } else {
-      // Map switch: go to checkpoint/spawn or camera target if provided
-      if (cameraTarget) {
-        // Glide from map center to the warp/warp_destination position
-        // x/y = target the camera lerps toward; rx/ry = where rendering starts
-        st.camera.x = cameraTarget.x;
-        st.camera.y = cameraTarget.y;
-        st.camera.rx = mapData.width * 0.5;
-        st.camera.ry = mapData.height * 0.5;
-        clampFov();
-        updateGameScale(st.camera.fovR);
-        clampViewerCenter();
-        // Signal that camera target has been applied
-        onCameraTargetApplied?.();
-      } else {
-        // No warp target: use checkpoint/spawn logic
-        glideToCheckpoint();
-        if (mapKey !== "hel" && mapKey !== "br/hel") {
-          st.camera.fovR = 0.52;
-          st.camera.fov = 0.25;
-          clampFov();
-          updateGameScale(st.camera.fovR);
-          clampViewerCenter();
-        }
-      }
-      st.wrapAlpha = 0;
+      } catch { /* unavailable storage */ }
     }
+    if (target) {
+      st.camera.x = target.x; st.camera.y = target.y;
+      st.camera.rx = mapData.width * .5; st.camera.ry = mapData.height * .5;
+      callbacks.current.onCameraTargetApplied?.();
+    } else if (!restored) glideToCheckpoint();
+    clampFov(); updateGameScale(st.camera.fovR); clampViewerCenter();
+    st.wrapAlpha = initial ? 1 : 0;
     st.tooltips.clear();
 
     // --- Event handlers ---
     const onResize = () => {
+      wake();
       resize();
+      st.minZoom = minFov();
+      setMinZoom(st.minZoom);
       clampFov();
       updateGameScale(st.camera.fovR);
       clampViewerCenter();
@@ -322,6 +316,9 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
       const r = canvasOffset();
       const x = (e.clientX - r.left) * st.dpr;
       const y = (e.clientY - r.top) * st.dpr;
+      if (!st.grab && (x < 0 || y < 0 || x > st.canvW || y > st.canvH) && st.pointerInside === false) return;
+      st.pointerInside = x >= 0 && y >= 0 && x <= st.canvW && y <= st.canvH;
+      wake();
       if (st.grab) {
         st.camera.x += (st.cursorX - x) / st.camera.fovR;
         st.camera.y += (st.cursorY - y) / st.camera.fovR;
@@ -332,6 +329,7 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
     };
 
     const onMouseDown = (e) => {
+      wake();
       if (e.button === 0) {
         st.grab = true;
         st.warpPressedDown = true;
@@ -342,6 +340,7 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
       }
     };
     const onMouseUp = (e) => {
+      wake();
       if (e.button === 0) {
         st.grab = false;
         st.warpPressedDown = false;
@@ -351,6 +350,7 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
     };
 
     const onTouchStart = (e) => {
+      wake();
       const t = e.touches[0];
       if (!t) return;
       const r = canvasOffset();
@@ -359,10 +359,12 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
       st.grab = true;
     };
     const onTouchEnd = () => {
+      wake();
       st.grab = false;
       st.lastPdist = 0;
     };
     const onTouchMove = (e) => {
+      wake();
       const t = e.changedTouches[0];
       if (!t) return;
       const r = canvasOffset();
@@ -394,6 +396,7 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
     };
 
     const onWheel = (e) => {
+      wake();
       // Get world position under mouse before zoom
       const screenX = st.cursorX / st.scale;
       const screenY = st.cursorY / st.scale;
@@ -404,7 +407,6 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
       st.camera.fov *= e.deltaY > 0 ? 0.9 : 1.1;
       clampFov();
       updateGameScale(st.camera.fov);
-      console.log("Zoom level:", st.camera.fov.toFixed(3));
 
       // Adjust camera so world position is still under mouse
       st.camera.x = worldX - (screenX - st.viewW * 0.5) / st.cameraScale;
@@ -418,6 +420,12 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
 
     // Hide-tooltip keyboard listeners
     const onKeyDown = (e) => {
+      if (e.target?.closest?.('input,select,textarea')) return;
+      wake();
+      if (['+','=','-','_'].includes(e.key)) {
+        setCameraZoom(st,st.camera.fov * (e.key==='-'||e.key==='_' ? .85 : 1.15));
+        e.preventDefault();
+      }
       const cfg = getSettings();
       if (e.key === "Alt") {
         st.altHeld = true;
@@ -427,6 +435,7 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
       }
     };
     const onKeyUp = (e) => {
+      wake();
       const cfg = getSettings();
       if (e.key === "Alt") {
         st.altHeld = false;
@@ -436,6 +445,7 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
       }
     };
     const onWindowBlur = () => {
+      wake();
       st.altHeld = false;
       st.hideTooltipKeyHeld = false;
     };
@@ -443,6 +453,7 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
     addEventListener("keyup", onKeyUp);
     addEventListener("blur", onWindowBlur);
 
+    addEventListener("resize",onResize);
     const observer = new ResizeObserver(onResize);
     observer.observe(container);
     addEventListener("mousemove", onMouseMove);
@@ -454,10 +465,19 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
     canvas.addEventListener("wheel", onWheel, { passive: false });
     canvas.addEventListener("contextmenu", onContextMenu);
 
-    // --- Render loop ---
+    const unsubscribeSettings = subscribeSettings(onResize);
+    // --- Render loop: sleep once camera, cursor, fade and warp hold settle. ---
     let lastSaveTime = -Infinity;
+    let savedCamera = '';
+    let lastHudTime = -Infinity;
+    const saveCamera = () => {
+      const value = JSON.stringify({x:st.camera.x,y:st.camera.y,fov:st.camera.fov});
+      if (value === savedCamera) return;
+      try { localStorage.setItem('camera:'+mapKey,value); savedCamera=value; } catch { /* unavailable storage */ }
+    };
     const renderLoop = (time) => {
-      const dt = Math.max(0, time - st.lastTime);
+      const frameStart = performance.now();
+      const dt = Math.min(100,Math.max(0, time - st.lastTime));
       st.lastTime = time;
 
       const cfg = getSettings();
@@ -470,17 +490,13 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
         st.camera.update(dt);
       }
 
-      // Periodically save camera state to localStorage
-      if (time - lastSaveTime > 2000 && mapKeyRef.current) {
-        lastSaveTime = time;
-        try {
-          localStorage.setItem('camera:' + mapKeyRef.current, JSON.stringify({
-            x: st.camera.x,
-            y: st.camera.y,
-            fov: st.camera.fov,
-          }));
-        } catch { /* ignore */ }
-      }
+      // Finish interpolation exactly so a later pointer event does not nudge an
+      // otherwise settled camera and invalidate the cached terrain.
+      if (Math.abs(st.camera.x-st.camera.rx)<=.01) st.camera.rx=st.camera.x;
+      if (Math.abs(st.camera.y-st.camera.ry)<=.01) st.camera.ry=st.camera.y;
+      if (Math.abs(st.camera.fov-st.camera.fovR)<=1e-6) st.camera.fovR=st.camera.fov;
+
+      if (time-lastSaveTime > 2000) { lastSaveTime=time; saveCamera(); }
 
       // Smooth cursor
       const f = Math.min(1, dt * 0.02);
@@ -488,11 +504,12 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
       const my = st.cursorY / st.scale;
       st.cursorRx += (mx - st.cursorRx) * f;
       st.cursorRy += (my - st.cursorRy) * f;
+      if (Math.abs(mx-st.cursorRx)<=.05) st.cursorRx=mx;
+      if (Math.abs(my-st.cursorRy)<=.05) st.cursorRy=my;
 
-      // Update zoom and cursor state for UI (throttled to ~60fps/every 16ms or 100ms)
-      updateFrequencyRef.current++;
-      if (updateFrequencyRef.current >= 5) {
-        updateFrequencyRef.current = 0;
+      // Limit HUD React updates to 20 Hz during animation.
+      if (time-lastHudTime >= 50) {
+        lastHudTime = time;
         setZoomLevel(st.camera.fovR);
 
         // Calculate world coordinates
@@ -548,6 +565,21 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
       st.cameraX = camX - st.cameraCx;
       st.cameraY = camY - st.cameraCy;
 
+      const viewport = [st.cameraX,st.cameraY,st.cameraX+st.cameraWidth,st.cameraY+st.cameraHeight];
+      if (!overlayViewport || viewport.some((v,i)=>v!==overlayViewport[i])) {
+        visibleOverlays = overlaySpatial.query(viewport);
+        overlayViewport = viewport;
+      }
+      const pointerWorldX = st.cameraX + st.cursorX * st.totalScale;
+      const pointerWorldY = st.cameraY + st.cursorY * st.totalScale;
+      let hitTests = 0;
+      const hit = (object,path=object.points) => {
+        if (!contains(overlaySpatial.byObject.get(object),pointerWorldX,pointerWorldY)) return false;
+        hitTests++;
+        return octx.isPointInPath(path,st.cursorX,st.cursorY);
+      };
+      const terrainStart = performance.now();
+      if (cfg.disableOverlayRendering || !cfg.showWarps || st.altHeld || !visibleOverlays.warps.some(w=>w.id===st.warpPressedId)) st.warpHoverMap.clear();
       // Background tiles (WebGL2)
       st.renderer.render(
         st.totalScale,
@@ -560,9 +592,12 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
         mapData.data.resolvedTiles,
         mapData.data.renderorder,
         !cfg.disableOverlayRendering,
+        mapData.assetKey,
       );
       ctx.drawImage(st.renderer.canvas, 0, 0);
 
+      const terrainMs = performance.now()-terrainStart;
+      const overlayStart = performance.now();
       // Tooltip state (used both inside and outside the overlay rendering block)
       const lw = 25;
       const previewSpawnZones = st.altHeld;
@@ -578,12 +613,15 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
 
         // Helper function to get all properties from a raw object
         const getObjectProperties = (rawObj) => {
+          const cached = propertyCache.get(rawObj);
+          if (cached) return cached;
           const props = [];
           if (rawObj.properties && Array.isArray(rawObj.properties)) {
             for (const prop of rawObj.properties) {
               props.push([prop.name + ": " + prop.value, "#ccc"]);
             }
           }
+          propertyCache.set(rawObj,props);
           return props;
         };
 
@@ -650,7 +688,7 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
 
         // Mob spawners and drop spawn markers
         if (!cfg.showZoneBorders && !previewSpawnZones) { /* skip zone borders and spawn drop markers */ } else {
-          for (const spawner of mapData.mobSpawners) {
+          for (const spawner of visibleOverlays.mobSpawners) {
             octx.save();
             octx.translate(spawner.x, spawner.y);
             octx.fillStyle = spawner.color;
@@ -658,7 +696,7 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
             octx.lineWidth = lw;
             octx.beginPath();
 
-            const collision = octx.isPointInPath(spawner.points, st.cursorX, st.cursorY);
+            const collision = hit(spawner);
             octx.globalAlpha = previewSpawnZones ? 0.6 : (collision ? (spawner.big ? 0.0 : 0.1) : 0.0);
             octx.fill(spawner.points);
             octx.globalAlpha = 1.0;
@@ -712,6 +750,8 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
               // Handle mob frequencies
               // For biome zones with weights: show "?" for unknown biome mobs, percentages for weighted ones
               // For regular zones: calculate percentages normally
+              let dedupedMobsWithFreq = mobFrequencyCache.get(spawner);
+              if (!dedupedMobsWithFreq) {
               const weightedMobs = spawner.mobs.filter(m => m.isWeighted);
               const totalWeight = weightedMobs.reduce((a, m) => a + m.chance, 0);
               const regularMobs = spawner.mobs.filter((m) => !m.isUnknown && !m.isWeighted);
@@ -734,7 +774,7 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
                 if (aUnknown === bUnknown) return 0;
                 return aUnknown ? 1 : -1;
               });
-              const dedupedMobsWithFreq = [];
+              dedupedMobsWithFreq = [];
               const seenMobKeys = new Set();
               for (const mob of mobsWithFreq) {
                 const mobKey = mob.name || mob.id;
@@ -743,19 +783,22 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
                 dedupedMobsWithFreq.push(mob);
               }
 
+                mobFrequencyCache.set(spawner,dedupedMobsWithFreq);
+              }
+
               newTooltips.set(spawner.id, { contents, mobs: dedupedMobsWithFreq, zoneColor: spawner.color });
             }
           }
 
           if (!previewSpawnZones && mapData.spawnDrops) {
-            for (const drop of mapData.spawnDrops) {
+            for (const drop of visibleOverlays.spawnDrops) {
               octx.save();
               octx.translate(drop.x, drop.y);
               octx.fillStyle = "#ffd34d";
               octx.strokeStyle = "#ff9f1a";
               octx.lineWidth = drop.isPoint ? 18 : lw;
 
-              const collision = octx.isPointInPath(drop.points, st.cursorX, st.cursorY);
+              const collision = hit(drop);
               octx.globalAlpha = collision ? 0.22 : (drop.isPoint ? 0.1 : 0.04);
               octx.fill(drop.points);
               octx.globalAlpha = 1.0;
@@ -791,7 +834,7 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
 
         // Checkpoints
         if (!previewSpawnZones && !cfg.showCheckpoints) { /* skip checkpoints */ } else if (!previewSpawnZones)
-          for (const cp of mapData.checkPoints) {
+          for (const cp of visibleOverlays.checkPoints) {
             octx.save();
             octx.translate(cp.x, cp.y);
             octx.fillStyle = "#ff00ff";
@@ -799,7 +842,7 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
             octx.lineWidth = lw;
             octx.beginPath();
 
-            const collision = octx.isPointInPath(cp.points, st.cursorX, st.cursorY);
+            const collision = hit(cp);
             octx.globalAlpha = collision ? 0.1 : 0.0;
             octx.fill(cp.points);
             octx.globalAlpha = 1.0;
@@ -831,20 +874,23 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
         const currentTime = performance.now();
 
         if (!previewSpawnZones && !cfg.showWarps) { /* skip warps */ } else if (!previewSpawnZones)
-          for (const warp of mapData.warps) {
+          for (const warp of visibleOverlays.warps) {
             octx.save();
             octx.translate(warp.x, warp.y);
 
-            const warpPath = new Path2D();
-            warpPath.arc(0, 0, warpRadius, 0, Math.PI * 2);
-
-            const collision = octx.isPointInPath(warpPath, st.cursorX, st.cursorY);
+            let warpPath = warpPaths.get(warp.id);
+            if (!warpPath) {
+              warpPath = new Path2D();
+              warpPath.arc(0,0,warpRadius,0,Math.PI*2);
+              warpPaths.set(warp.id,warpPath);
+            }
+            const collision = hit(warp,warpPath);
 
             // Check if this warp can be interacted with:
             // - Must have both "map" and "warpPoint" properties
             // - Map must be different from current map
             // - Map must be loaded
-            const canInteract = warp.map && warp.warpPoint && warp.map !== mapId && hasMap(warp.map);
+            const canInteract = warp.map && warp.warpPoint && warp.map !== callbacks.current.mapId && callbacks.current.hasMap(warp.map);
 
             // Set pressed warp ID if this warp is colliding, mouse is down, and can interact
             if (collision && st.warpPressedDown && warp.warpType === "warp" && canInteract) {
@@ -870,7 +916,7 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
                 if (warp.warpPoint) {
                   cameraTarget = findWarpPointInMap(warp.map, warp.warpPoint);
                 }
-                onMapChange?.({ mapId: warp.map, cameraTarget, warpPoint: warp.warpPoint });
+                callbacks.current.onMapChange?.({ mapId: warp.map, cameraTarget, warpPoint: warp.warpPoint });
                 st.warpHoverMap.delete(warp.id); // Reset after activation
                 st.warpPressedId = null; // Clear pressed state
               }
@@ -935,7 +981,7 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
 
         // Shortcuts
         if (!previewSpawnZones && cfg.showShortcuts && mapData.shortcuts) {
-          for (const sc of mapData.shortcuts) {
+          for (const sc of visibleOverlays.shortcuts) {
             octx.save();
             octx.translate(sc.x, sc.y);
             octx.fillStyle = "#44cc88";
@@ -943,7 +989,7 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
             octx.lineWidth = lw;
             octx.beginPath();
 
-            const collision = octx.isPointInPath(sc.points, st.cursorX, st.cursorY);
+            const collision = hit(sc);
             octx.globalAlpha = collision ? 0.1 : 0.0;
             octx.fill(sc.points);
             octx.globalAlpha = 1.0;
@@ -967,7 +1013,7 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
 
         // Unknown object types
         if (!previewSpawnZones && mapData.unknownObjects) {
-          for (const obj of mapData.unknownObjects) {
+          for (const obj of visibleOverlays.unknownObjects) {
             octx.save();
             octx.translate(obj.x, obj.y);
 
@@ -990,8 +1036,8 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
               }
 
               // Check collision with the square area
-              const collision = st.cursorX >= obj.x - size / 2 && st.cursorX <= obj.x + size / 2 &&
-                st.cursorY >= obj.y - size / 2 && st.cursorY <= obj.y + size / 2;
+              const collision = pointerWorldX >= obj.x - size / 2 && pointerWorldX <= obj.x + size / 2 &&
+                pointerWorldY >= obj.y - size / 2 && pointerWorldY <= obj.y + size / 2;
 
               if (collision && showTooltips) {
                 let headerColor = "#ffaa44";
@@ -1024,7 +1070,7 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
               octx.lineWidth = lw;
               octx.beginPath();
 
-              const collision = octx.isPointInPath(obj.points, st.cursorX, st.cursorY);
+              const collision = hit(obj);
               octx.globalAlpha = collision ? 0.1 : 0.0;
               octx.fill(obj.points);
               octx.globalAlpha = 1.0;
@@ -1287,17 +1333,25 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
         ctx.globalAlpha = 1.0;
       }
 
-      st.animId = requestAnimationFrame(renderLoop);
+      const animating = animationActive(st.camera,st.cursorRx,st.cursorRy,mx,my,st.wrapAlpha,st.warpHoverMap.size);
+      publishPerformance('frame',{frameCpuMs:performance.now()-frameStart,terrainMs,overlayAndTooltipMs:performance.now()-overlayStart,
+        visibleOverlayCount:Object.values(visibleOverlays).reduce((n,a)=>n+a.length,0),hitTests,
+        canvasPixels:canvas.width*canvas.height,devicePixelRatio:st.dpr,animating});
+      if (!animating) { saveCamera(); setZoomLevel(st.camera.fovR); }
+      return animating;
     };
 
+    const frameLoop = new FrameLoop(renderLoop);
     st.lastTime = performance.now();
-    st.animId = requestAnimationFrame(renderLoop);
+    frameLoop.invalidate();
 
     return () => {
-      cancelAnimationFrame(st.animId);
-      st.renderer?.dispose();
-      st.renderer = null;
+      frameLoop.dispose();
+      st.invalidate = null;
+      saveCamera();
+      unsubscribeSettings();
       observer.disconnect();
+      removeEventListener("resize",onResize);
       removeEventListener("mousemove", onMouseMove);
       removeEventListener("mouseup", onMouseUp);
       removeEventListener("keydown", onKeyDown);
@@ -1312,19 +1366,13 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
     };
   }, [mapData, sprites, initState, mapKey]);
 
-  const handleZoomIn = () => {
+  const changeZoom = (value) => {
     const state = stateRef.current;
-    if (!state || zoomLevel >= maxZoom) return;
-    state.camera.fov *= 1.15;
-    state.camera.fovR = state.camera.fov;
+    if (!state) return;
+    setZoomLevel(setCameraZoom(state,value,true));
   };
-
-  const handleZoomOut = () => {
-    const state = stateRef.current;
-    if (!state || zoomLevel <= minZoom) return;
-    state.camera.fov *= 0.85;
-    state.camera.fovR = state.camera.fov;
-  };
+  const handleZoomIn = () => changeZoom((stateRef.current?.camera.fov || zoomLevel)*1.15);
+  const handleZoomOut = () => changeZoom((stateRef.current?.camera.fov || zoomLevel)*.85);
 
   return (
     <div ref={containerRef} style={{ width: "100%", height: "100%", position: "relative" }}>
@@ -1349,6 +1397,9 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
           left: 0,
           right: 0,
           height: 28,
+          boxSizing: "border-box",
+          minWidth: 0,
+          overflow: "hidden",
           background: "#1a1a1a",
           border: "1px solid #333",
           borderTop: "1px solid #333",
@@ -1374,6 +1425,7 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
             gap: 16,
             pointerEvents: "none",
             overflow: "hidden",
+            minWidth: 0,
             flex: 1,
           }}
         >
@@ -1387,10 +1439,19 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
           style={{
             display: "flex",
             gap: 0,
+            alignItems: "center",
+            flexShrink: 0,
+            minWidth: 0,
             pointerEvents: "auto",
             height: "100%",
           }}
         >
+          <span className="map-zoom-percent" aria-live="off">{(zoomLevel*100).toFixed(1)}%</span>
+          <input className="map-zoom-slider" type="range" aria-label="Map zoom" title="Map zoom"
+            min="0" max="1000" step="1" value={Math.round(zoomToSlider(zoomLevel,minZoom,maxZoom)*1000)}
+            aria-valuetext={`${(zoomLevel*100).toFixed(1)}%`}
+            onPointerDown={event=>event.stopPropagation()}
+            onChange={event=>changeZoom(sliderToZoom(Number(event.target.value)/1000,minZoom,maxZoom))} />
           <button
             onClick={handleZoomIn}
             disabled={zoomLevel >= maxZoom}
@@ -1413,6 +1474,8 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
               opacity: zoomLevel >= maxZoom ? 0.5 : 1,
               fontFamily: '"Game", Ubuntu, sans-serif',
               height: "100%",
+              flexShrink: 0,
+              minWidth: 24,
             }}
             onMouseEnter={(e) => {
               if (zoomLevel < maxZoom) {
@@ -1449,6 +1512,8 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
               opacity: zoomLevel <= minZoom ? 0.5 : 1,
               fontFamily: '"Game", Ubuntu, sans-serif',
               height: "100%",
+              flexShrink: 0,
+              minWidth: 24,
             }}
             onMouseEnter={(e) => {
               if (zoomLevel > minZoom) {

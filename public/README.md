@@ -128,3 +128,14 @@ selected provider. Legacy notices are contextual, not viewport overlays.
 `public/mobs/manifest.json` records local SVGs for all 79 mob IDs in this viewer's catalog. 68 were copied from the original source tree; the remaining 11 were
 downloaded from the previously used numeric SVG endpoint. No mob graphics are
 requested from the game at runtime.
+
+## Zoom and map switching
+
+The bottom status bar keeps its +/- buttons and adds a zoom percentage and
+horizontal slider. The slider uses a logarithmic range, synchronized with wheel,
+pinch and keyboard +/- zoom. It changes the camera without reloading the map.
+
+Recent maps and decoded artwork are reused within bounded, version-specific
+caches. A new map shows compact local preparation progress; revisiting a retained
+map avoids repeating its parsing and image decoding. Saved cameras are restored
+per map and version. No historical archives are eagerly downloaded.
