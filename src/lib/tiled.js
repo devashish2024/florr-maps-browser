@@ -162,15 +162,16 @@ export const parseMap = (mapId) => {
     // Process object layers
     if (layer.objects) {
       for (const obj of layer.objects) {
+        // Tile objects retain source pixels for the shared terrain renderer.
+        if (obj.gid) {
+          specialSprites.push({ x: obj.x * .75, y: obj.y * .75, width: (obj.width ?? 1) * .75,
+            height: (obj.height ?? 1) * .75, id: obj.gid, rotation: obj.rotation || 0 });
+          continue;
+        }
         obj.x *= 0.75;
         obj.y *= 0.75;
         const w = (obj.width ?? 1) * 0.75;
         const h = (obj.height ?? 1) * 0.75;
-
-        if (obj.gid) {
-          specialSprites.push({ x: obj.x, y: obj.y, width: w, height: h, id: obj.gid, rotation: obj.rotation || 0 });
-          continue;
-        }
 
         if (obj.type === "checkpoint") {
           const level = getProperty("level", obj.properties);

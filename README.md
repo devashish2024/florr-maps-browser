@@ -102,8 +102,8 @@ artwork is copied from the adjacent original client asset tree into
 `battle_royale.tmj` also match that source tree byte-for-byte. Historical visual
 fidelity for the other four maps is not fully verified. These maps never borrow
 unrelated WASM snapshot tiles. Current biome species lists remain reference
-metadata rather than authoritative historical spawn tables. Numeric mob icons
-are not downloaded; textual mob names and bundled special assets remain available.
+metadata rather than authoritative historical spawn tables. Numeric mob icons are served locally where available; exact missing dependencies
+are documented in HELP and the local mob manifest.
 
 ## Deployment and acceptance
 
@@ -112,3 +112,19 @@ hosting below a subdirectory. Check Garden and `br/main`, flip flags, non-square
 tiles, object sprites, warp destinations, previews/downloads, mobile memory and
 rapid version changes in a browser. Test both root and subdirectory hosting.
 Automated resolver tests do not establish visual rendering correctness.
+
+## Rendering contract and local mob artwork
+
+Tile-layer artwork fills each map grid cell, matching the original viewer:
+world tile size is map tile size × 0.75. SVG dimensions and canvas sampling
+resolution do not determine tile-layer spacing. Tile objects instead use their
+own scaled object width, height, rotation and GID transforms. All tilesets resolve
+through the same map-specific GID lookup used by tile inspection.
+
+The original Explorer sidebar and desktop/mobile controls are retained. Version
+selection sits inside the Explorer; map/asset previews and downloads use the
+selected provider. Legacy notices are contextual, not viewport overlays.
+
+`public/mobs/manifest.json` records local SVGs for all 79 mob IDs in this viewer's catalog. 68 were copied from the original source tree; the remaining 11 were
+downloaded from the previously used numeric SVG endpoint. No mob graphics are
+requested from the game at runtime.

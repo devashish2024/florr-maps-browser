@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { getTilesetLastFetched } from "../lib/tileset.js";
 
-export default function TilesetViewer({ tileFiles, rawTileset, onRefreshAllTiles }) {
+export default function TilesetViewer({ tileFiles, rawTileset, onRefreshAllTiles, fileName = "tileset.tsj" }) {
   const [refreshing, setRefreshing] = useState(false);
 
   const handleRefresh = async () => {
@@ -14,7 +14,7 @@ export default function TilesetViewer({ tileFiles, rawTileset, onRefreshAllTiles
 
   return (
     <div style={{ color: "#888", padding: 40, fontSize: 18, fontFamily: "Game, Ubuntu, sans-serif", height: "100%", overflow: "auto" }}>
-      <h2 style={{ color: "#ccc", marginBottom: 16 }}>tileset.tsj</h2>
+      <h2 style={{ color: "#ccc", marginBottom: 16 }}>{fileName}</h2>
       <p>Tileset definition file containing {tileFiles.length} tile references.</p>
       {lf && (
         <p style={{ fontSize: 13, color: "#666", marginTop: 4 }}>

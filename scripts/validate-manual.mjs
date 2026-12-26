@@ -27,3 +27,15 @@ for (const version of manifest.versions) {
   console.log(`${version.id}: ${maps.length} maps validated; ZIP integrity passed`);
   provider.dispose();
 }
+
+// Validate the local tooltip artwork inventory as well as archive artwork.
+const publicRoot = new URL('../public/', import.meta.url);
+const mobManifest = JSON.parse(await readFile(new URL('mobs/manifest.json', publicRoot), 'utf8'));
+const mobSvgs = [];
+for (const path of Object.values(mobManifest.available)) {
+  if (!/^mobs\/\d+\.svg$/.test(path)) throw new Error('Invalid local mob path: ' + path);
+  mobSvgs.push([path, await readFile(new URL(path, publicRoot), 'utf8')]);
+}
+const mobCheck = spawnSync('python3', [fileURLToPath(new URL('./validate-svg.py', import.meta.url))], {input: JSON.stringify(mobSvgs), encoding:'utf8', maxBuffer:16*1024*1024});
+if (mobCheck.error || mobCheck.status !== 0) throw new Error(mobCheck.error?.message || mobCheck.stderr);
+console.log(`Local tooltip mob artwork: ${mobSvgs.length} SVGs validated`);

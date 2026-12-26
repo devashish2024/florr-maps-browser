@@ -1,27 +1,6 @@
 import { useState, useMemo, useCallback, useEffect, useRef } from "react";
 import JSZip from "jszip";
-import { withFlorProxy } from "../lib/proxy";
-import { getMapSource } from "../lib/maploader.js";
-
-const FILE_URLS = {
-  readme: null,
-  help: null,
-  tileset: "",
-  maplist: "",
-  map: (id) => getMapSource(id) === "manual"
-    ? `/manual/${id}.tmj`
-    : `${id}.tmj`,
-  archived_map: (id) => `/archived_maps/${id}.tmj`,
-  tile: (name) => `${name}`,
-};
-
-function getFileUrl(file) {
-  if (!file) return null;
-  if (file.type === "map") return FILE_URLS.map(file.id);
-  if (file.type === "archived_map") return FILE_URLS.archived_map(file.id);
-  if (file.type === "tile") return FILE_URLS.tile(file.tileName);
-  return FILE_URLS[file.type] || null;
-}
+const filePath = file => file.path || (file.type === 'map' ? `maps/${file.id}.tmj` : file.type === 'archived_map' ? `archived_maps/${file.id}.tmj` : file.type === 'tile' ? file.tileName : file.type === 'tileset' ? 'tiles/tileset.tsj' : file.type === 'maplist' ? 'maps.txt' : file.type === 'help' ? 'HELP.md' : 'README.md');
 
 function ContextMenu({ x, y, items, onClose }) {
   const ref = useRef(null);
@@ -183,16 +162,14 @@ function collectFolderFiles(node) {
   if (node.type === "file") {
     return [{
       name: `${node.map.id}.tmj`,
-      url: node.map.source === "manual"
-        ? `/manual/${node.map.id}.tmj`
-        : `${node.map.id}.tmj`,
+      url: `maps/${node.map.id}.tmj`,
     }];
   }
 
   return node.children.flatMap(collectFolderFiles);
 }
 
-export default function FileBrowser({ mapList, archivedMapList, tileFiles, currentFile, onFileSelect, width, isMobileOpen, onMobileClose, loading }) {
+export default function FileBrowser({ mapList, archivedMapList, tileFiles, currentFile, onFileSelect, width, isMobileOpen, onMobileClose, loading, versionControl, tilesetFiles = [], readFile, shareFile }) {
   const [mapsExpanded, setMapsExpanded] = useState(true);
   const [tilesExpanded, setTilesExpanded] = useState(false);
   const [mapsArchivedExpanded, setMapsArchivedExpanded] = useState(false);
@@ -223,15 +200,13 @@ export default function FileBrowser({ mapList, archivedMapList, tileFiles, curre
     const zip = new JSZip();
     const results = await Promise.allSettled(
       files.map(async (f) => {
-        const url = withFlorProxy(f.url);
-        const resp = await fetch(url);
-        if (!resp.ok) throw new Error(`Failed to fetch ${f.name}`);
-        const data = await resp.arrayBuffer();
+        const data = await readFile(f.url);
         return { name: f.name, data };
       })
     );
     for (const r of results) {
-      if (r.status === "fulfilled") zip.file(r.value.name, r.value.data);
+      if (r.status === "rejected") throw r.reason;
+      zip.file(r.value.name, r.value.data);
     }
     const blob = await zip.generateAsync({ type: "blob" });
     const a = document.createElement("a");
@@ -239,20 +214,20 @@ export default function FileBrowser({ mapList, archivedMapList, tileFiles, curre
     a.download = `${folderName}.zip`;
     a.click();
     URL.revokeObjectURL(a.href);
-  }, []);
+  }, [readFile]);
 
   const openFolderContextMenu = useCallback((e, folderName, files) => {
     e.preventDefault();
     const items = [{
       label: "Download folder",
-      action: () => downloadFolder(folderName, files),
+      action: () => downloadFolder(folderName, files).catch(error => alert(error.message)),
     }];
     setCtxMenu({ x: e.clientX, y: e.clientY, items });
   }, [downloadFolder]);
 
   const openContextMenu = useCallback((e, file) => {
     e.preventDefault();
-    const url = getFileUrl(file);
+    const url = shareFile(file);
     const items = [];
     items.push({
       label: "Copy URL",
@@ -264,8 +239,11 @@ export default function FileBrowser({ mapList, archivedMapList, tileFiles, curre
       disabled: !url,
       action: () => url && window.open(url, "_blank", "noopener"),
     });
+    items.push({label: 'Download file', action: async () => {
+      try { const blob = await readFile(filePath(file)); const target = URL.createObjectURL(blob); const a=document.createElement('a'); a.href=target;a.download=filePath(file).split('/').pop();a.click();setTimeout(()=>URL.revokeObjectURL(target),1000); } catch (error) { alert(error.message); }
+    }});
     setCtxMenu({ x: e.clientX, y: e.clientY, items });
-  }, []);
+  }, [readFile, shareFile]);
 
   const renderMapNode = useCallback((node, indent = 1) => {
     if (node.type === "folder") {
@@ -377,6 +355,7 @@ export default function FileBrowser({ mapList, archivedMapList, tileFiles, curre
             padding: "4px 0",
           }}
         >
+          {versionControl}
           {/* Root files */}
           <FileItem
             icon="📖"
@@ -401,13 +380,7 @@ export default function FileBrowser({ mapList, archivedMapList, tileFiles, curre
           />
           {!loading && (
             <>
-              <FileItem
-                icon="📋"
-                name="tileset.tsj"
-                active={currentFile?.type === "tileset"}
-                onClick={() => handleSelect({ type: "tileset" })}
-                onContextMenu={(e) => openContextMenu(e, { type: "tileset" })}
-              />
+              {tilesetFiles.map(path => <FileItem key={path} icon="📋" name={path} active={currentFile?.type === 'tileset' && currentFile.path === path} onClick={()=>handleSelect({type:'tileset',path})} onContextMenu={e=>openContextMenu(e,{type:'tileset',path})}/>)}
               <FileItem
                 icon="📋"
                 name="maps.txt"
@@ -427,7 +400,7 @@ export default function FileBrowser({ mapList, archivedMapList, tileFiles, curre
                 onToggle={() => setMapsExpanded(!mapsExpanded)}
                 onContextMenu={(e) => openFolderContextMenu(e, "maps", sortedMaps.filter(m => !m.disabled).map(m => ({
                   name: `${m.id}.tmj`,
-                  url: m.source === "manual" ? `/manual/${m.id}.tmj` : `${m.id}.tmj`,
+                  url: `maps/${m.id}.tmj`,
                 })))}
               />
               {/* maps/archived/ folder - nested under maps */}
@@ -438,7 +411,7 @@ export default function FileBrowser({ mapList, archivedMapList, tileFiles, curre
                       name="archived"
                       expanded={mapsArchivedExpanded}
                       onToggle={() => setMapsArchivedExpanded(!mapsArchivedExpanded)}
-                      onContextMenu={(e) => openFolderContextMenu(e, "archived", archivedMapList.filter(m => !m.disabled).map(m => ({ name: `${m.id}.tmj`, url: `${window.location.origin}/archived_maps/${m.id}.tmj` })))}
+                      onContextMenu={(e) => openFolderContextMenu(e, "archived", archivedMapList.filter(m => !m.disabled).map(m => ({ name: `${m.id}.tmj`, url: `archived_maps/${m.id}.tmj` })))}
                     />
                     {mapsArchivedExpanded &&
                       archivedMapList.map((m) => (
@@ -470,7 +443,7 @@ export default function FileBrowser({ mapList, archivedMapList, tileFiles, curre
                 name="tiles"
                 expanded={tilesExpanded}
                 onToggle={() => setTilesExpanded(!tilesExpanded)}
-                onContextMenu={(e) => openFolderContextMenu(e, "tiles", tileFiles.map(t => ({ name: t.name, url: `${t.name}` })))}
+                onContextMenu={(e) => openFolderContextMenu(e, "tiles", tileFiles.map(t => ({ name: t.name, url: t.name })))}
               />
               {tilesExpanded &&
                 tileFiles.map((t) => (

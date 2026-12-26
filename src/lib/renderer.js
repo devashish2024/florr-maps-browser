@@ -1,5 +1,5 @@
+import { mapDrawCommands, flipUvGlsl } from './tilegeometry.js';
 import { FLIP_HORIZONTAL, FLIP_VERTICAL, FLIP_DIAGONAL } from "./consts.js";
-import { clamp2 } from "./utils.js";
 
 const VERT_SOURCE = `#version 300 es
 in vec2 coord;
@@ -7,15 +7,15 @@ out vec2 vcoord;
 uniform vec2 resolution;
 uniform vec4 data;
 uniform vec3 offset;
+uniform float rotation;
 void main() {
-  vec2 pixelStart = floor((data.xy - offset.xy) / offset.z + 0.5);
-  vec2 pixelEnd   = floor((data.xy + data.zw - offset.xy) / offset.z + 0.5);
-
   float t = (coord.x + 1.0) * 0.5;
-  float s = 1.0 - (coord.y + 1.0) * 0.5;
-
-  float screenX = mix(pixelStart.x, pixelEnd.x, t);
-  float screenY = mix(pixelStart.y, pixelEnd.y, s);
+  float s = (1.0 - coord.y) * 0.5;
+  vec2 delta = data.zw * vec2(t, s);
+  float c = cos(rotation), sn = sin(rotation);
+  vec2 world = data.xy + vec2(c * delta.x - sn * delta.y, sn * delta.x + c * delta.y);
+  vec2 pixel = floor((world - offset.xy) / offset.z + 0.5);
+  float screenX = pixel.x, screenY = pixel.y;
 
   gl_Position = vec4(
     screenX / (resolution.x * 0.5) - 1.0,
@@ -33,17 +33,12 @@ uniform bool hori;
 uniform bool vert;
 uniform bool diag;
 uniform sampler2D tex;
+uniform float opacity;
 void main() {
-  vec2 position = (vcoord + 1.0) * 0.5;
-  vec2 flip = vec2(
-    hori ? -1.0 : 1.0,
-    vert ? -1.0 : 1.0
-  );
-  if (hori) position.x = 1.0 - position.x;
-  if (vert) position.y = 1.0 - position.y;
-  if (diag) position = position.yx;
-  position.y = 1.0 - position.y;
+  vec2 position = vec2((vcoord.x + 1.0) * 0.5, (1.0 - vcoord.y) * 0.5);
+${flipUvGlsl}
   color = texture(tex, position);
+  color.a *= opacity;
 }`;
 
 export class TileRenderer {
@@ -55,7 +50,6 @@ export class TileRenderer {
 
     this.gl = gl;
     this.textures = new Map();
-    this.sizes = new Map();
     this._setup(sprites);
     this.resize(width, height);
   }
@@ -95,6 +89,8 @@ export class TileRenderer {
     this.uVert = gl.getUniformLocation(program, "vert");
     this.uDiag = gl.getUniformLocation(program, "diag");
     this.uData = gl.getUniformLocation(program, "data");
+    this.uRotation = gl.getUniformLocation(program, "rotation");
+    this.uOpacity = gl.getUniformLocation(program, "opacity");
     this.uOffset = gl.getUniformLocation(program, "offset");
 
     for (const [id, sprite] of sprites) {
@@ -103,8 +99,9 @@ export class TileRenderer {
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, sprite);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
       this.textures.set(id, texture);
-      this.sizes.set(id, [sprite.renderWidth || sprite.width, sprite.renderHeight || sprite.height]);
     }
   }
 
@@ -122,71 +119,46 @@ export class TileRenderer {
     gl.uniform2f(this.uResolution, width, height);
   }
 
-  render(scale, x, y, w, h, gw, gh, wf, hf, tileW, tileH, layers) {
-    const maxX = clamp2(gw - 1, ((x + w) * wf) | 0);
-    const minX = clamp2(gw - 1, (x * wf) | 0);
-    const maxY = clamp2(gh - 1, ((y + h) * hf) | 0);
-    const minY = clamp2(gh - 1, (y * hf) | 0);
-
+  render(scale, x, y, w, h, gw, gh, wf, hf, tileW, tileH, layers, definitions = {}, renderorder = 'right-down', showObjects = true) {
     const gl = this.gl;
-
+    if (this.layers !== layers) {
+      this.layers = layers;
+      this.commands = mapDrawCommands(layers, tileW, tileH, definitions, renderorder);
+    }
     gl.uniform3f(this.uOffset, x, y, scale);
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.enable(gl.BLEND);
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-
+    // Separate alpha factors avoid multiplying source alpha twice in the
+    // transparent WebGL canvas before it is composited onto the 2D canvas.
+    gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     let lastTexture = null;
     let lastH = -1, lastV = -1, lastD = -1;
-
-    for (let tx = minX; tx <= maxX; tx++) {
-      for (let ty = minY; ty <= maxY; ty++) {
-        const index = tx + ty * gw;
-
-        for (let li = 0; li < layers.length; li++) {
-          const layer = layers[li];
-          if (!layer.data || layer.visible === false) continue;
-
-          const tid = layer.data[index];
-          if (!tid) continue;
-
-          const isHori = (tid & FLIP_HORIZONTAL) !== 0 ? 1 : 0;
-          const isVert = (tid & FLIP_VERTICAL) !== 0 ? 1 : 0;
-          const isDiag = (tid & FLIP_DIAGONAL) !== 0 ? 1 : 0;
-          const id = tid & ~(FLIP_HORIZONTAL | FLIP_VERTICAL | FLIP_DIAGONAL);
-
-          const texture = this.textures.get(id);
-          if (!texture) continue;
-
-          // ✅ bind only if changed
-          if (texture !== lastTexture) {
-            gl.bindTexture(gl.TEXTURE_2D, texture);
-            lastTexture = texture;
-          }
-
-          // ✅ update uniforms only if changed
-          if (isHori !== lastH) {
-            gl.uniform1i(this.uHori, isHori);
-            lastH = isHori;
-          }
-          if (isVert !== lastV) {
-            gl.uniform1i(this.uVert, isVert);
-            lastV = isVert;
-          }
-          if (isDiag !== lastD) {
-            gl.uniform1i(this.uDiag, isDiag);
-            lastD = isDiag;
-          }
-
-          const [sw, sh] = this.sizes.get(id);
-          const drawW = isDiag ? sh : sw, drawH = isDiag ? sw : sh;
-          gl.uniform4f(this.uData, tx * tileW, ty * tileH + tileH - drawH, drawW, drawH);
-
-          gl.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0);
-        }
+    for (const command of this.commands) {
+      if (command.object && !showObjects) continue;
+      const [qx, qy, qw, qh] = command.quad;
+      // Rotated objects may extend outside their unrotated box. A conservative
+      // radius keeps decorations visible at the edges of the viewport.
+      const radius = command.rotation ? Math.hypot(qw, qh) : 0;
+      if (qx + qw + radius < x || qy + qh + radius < y || qx - radius > x + w || qy - radius > y + h) continue;
+      const tid = command.raw;
+      const texture = this.textures.get(tid & 0x0fffffff);
+      if (!texture) continue;
+      if (texture !== lastTexture) {
+        gl.bindTexture(gl.TEXTURE_2D, texture);
+        lastTexture = texture;
       }
+      const isHori = (tid & FLIP_HORIZONTAL) !== 0 ? 1 : 0;
+      const isVert = (tid & FLIP_VERTICAL) !== 0 ? 1 : 0;
+      const isDiag = (tid & FLIP_DIAGONAL) !== 0 ? 1 : 0;
+      if (isHori !== lastH) gl.uniform1i(this.uHori, lastH = isHori);
+      if (isVert !== lastV) gl.uniform1i(this.uVert, lastV = isVert);
+      if (isDiag !== lastD) gl.uniform1i(this.uDiag, lastD = isDiag);
+      gl.uniform1f(this.uRotation, command.rotation);
+      gl.uniform1f(this.uOpacity, command.opacity);
+      gl.uniform4f(this.uData, ...command.quad);
+      gl.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0);
     }
-
     gl.flush();
   }
 }

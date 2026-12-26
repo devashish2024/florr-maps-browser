@@ -1,3 +1,4 @@
+import { tileDefinition } from '../lib/tilegeometry.js';
 import { useEffect, useRef, useCallback, useState } from "react";
 import { Camera } from "../lib/camera.js";
 import { TileRenderer } from "../lib/renderer.js";
@@ -29,6 +30,8 @@ const getTooltipLine = (entry) => {
 const DEV_FLOWER_SIZE = 100;
 
 export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId = mapKey, hasMap = isMapLoaded, onMapChange, cameraTarget, onCameraTargetApplied }) {
+  const mobSpritesRef = useRef(mobSprites);
+  mobSpritesRef.current = mobSprites;
   const canvasRef = useRef(null);
   const containerRef = useRef(null);
   const stateRef = useRef(null);
@@ -520,7 +523,7 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
               // Look up tile name in tileset
               const tileset = mapData.data.tilesets[0];
               const localId = tileId - (tileset?.firstgid ?? 1);
-              const tile = tileset?.tiles?.find((t) => t.id === localId);
+              const tile = tileDefinition(mapData.data, tileId) || tileset?.tiles?.find((t) => t.id === localId);
               setTileName(tile?.name || "");
             } else {
               setTileName("");
@@ -554,7 +557,9 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
         mapData.wf, mapData.hf,
         mapData.tilewidth, mapData.tileheight,
         mapData.data.layers,
-        mapData.firstGid,
+        mapData.data.resolvedTiles,
+        mapData.data.renderorder,
+        !cfg.disableOverlayRendering,
       );
       ctx.drawImage(st.renderer.canvas, 0, 0);
 
@@ -570,23 +575,6 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
         octx.scale(st.scale, st.scale);
         octx.scale(st.cameraScale, st.cameraScale);
         octx.translate(-st.cameraX, -st.cameraY);
-
-        // Special sprites
-        for (const s of mapData.specialSprites) {
-          const sprite = sprites.get(s.id & 0x1fffffff);
-          if (!sprite) continue;
-          octx.save();
-          octx.translate(s.x, s.y);
-          octx.rotate((s.rotation || 0) * Math.PI / 180);
-          const h = !!(s.id & 0x80000000), v = !!(s.id & 0x40000000), d = !!(s.id & 0x20000000);
-          octx.translate(s.width / 2, -s.height / 2);
-          octx.scale(s.width, s.height);
-          if (h) octx.scale(-1, 1);
-          if (v) octx.scale(1, -1);
-          if (d) octx.transform(0, 1, 1, 0, 0, 0);
-          octx.drawImage(sprite, -.5, -.5, 1, 1);
-          octx.restore();
-        }
 
         // Helper function to get all properties from a raw object
         const getObjectProperties = (rawObj) => {
@@ -636,8 +624,8 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
                     contents.push(["raw: 0x" + rawTileId.toString(16).toUpperCase().padStart(8, "0"), "#666"]);
 
                     // Check if this tile has properties in the tileset
-                    let tileObj = null;
-                    for (const tileset of mapData.data.tilesets || []) {
+                    let tileObj = tileDefinition(mapData.data, tileId);
+                    for (const tileset of tileObj ? [] : mapData.data.tilesets || []) {
                       const firstgid = tileset.firstgid ?? 1;
                       if (tileId >= firstgid && tileId < firstgid + (tileset.tilecount ?? 0)) {
                         const localId = tileId - firstgid;
@@ -986,7 +974,7 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
             // Special handling for dev_flower: render dev.png image
             const isDevFlower = obj.type === "dev_flower" || obj.name === "dev_flower" || obj.type?.includes("dev_flower") || obj.name?.includes("dev_flower");
             if (isDevFlower) {
-              const devSprite = mobSprites?.get("dev");
+              const devSprite = mobSpritesRef.current?.get("dev");
               const size = DEV_FLOWER_SIZE;
 
               // Draw the sprite if available, otherwise draw placeholder
@@ -1240,7 +1228,7 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
           uctx.translate(0, pad);
           let i = 0;
           for (const mob of tooltip.mobs) {
-            const sprite = mobSprites?.get(mob.id) || (mob.name ? mobSprites?.get(mob.name) : null);
+            const sprite = mobSpritesRef.current?.get(mob.id) || (mob.name ? mobSpritesRef.current?.get(mob.name) : null);
             if (!sprite) {
               // Fallback: mob name text in icon area
               const name = mob.name || mobmap.get(mob.id);
@@ -1322,7 +1310,7 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
       canvas.removeEventListener("wheel", onWheel);
       canvas.removeEventListener("contextmenu", onContextMenu);
     };
-  }, [mapData, sprites, mobSprites, initState, mapKey]);
+  }, [mapData, sprites, initState, mapKey]);
 
   const handleZoomIn = () => {
     const state = stateRef.current;

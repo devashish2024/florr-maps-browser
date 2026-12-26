@@ -13,6 +13,6 @@ export function findWarpPointInMap(id, name) {
     y: (o.y + (o.height || 0) / 2) * .75
   } : null;
 }
-export const getMapSource = () => 'manual';
+export const getMapSource = () => 'archive';
 export const getMapUpdatedAt = () => null;
 export const getMapLastFetched = () => null;

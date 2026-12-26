@@ -62,3 +62,14 @@ Select an extraction date in the sidebar. Maps and assets belong to that version
 ## Adding a new map version
 
 Snapshots are generated with a privately maintained extraction utility whose source is not included here. Place its ZIP in `public/manual/` unchanged, register the filename stem in `versions.json`, and change `latest` only when publishing a new default. Run `npm run validate:manual`, `npm test`, and `npm run build` before committing and publishing. See README for older versions, same-day updates, removal and cache troubleshooting.
+
+## Local mob artwork and legacy context
+
+Mob tooltip layout, rarity styling and spawn percentages use the original viewer.
+All 79 mob IDs in the viewer catalog have locally bundled numeric SVGs. 68 came
+from the adjacent original client source tree; the remaining 11 were downloaded
+from the previously used florr.io numeric SVG endpoint. No game request occurs
+at runtime. `public/mobs/manifest.json` records the local inventory.
+Bundled named NPC/special graphics are retained. Current biome species lists are
+reference metadata and do not establish historical spawn tables. Legacy artwork
+fidelity information appears only when a legacy map is selected.

@@ -1,7 +1,7 @@
 import JSZip from 'jszip';
 import { ungzip } from 'pako';
 export const FLAGS = 0xe0000000;
-export const gidValue = value => value >>> 0 & 0x1fffffff;
+export const gidValue = value => value >>> 0 & 0x0fffffff;
 export function resolvePath(owner, reference) {
   if (typeof reference !== 'string' || !reference || /[\\?#]/.test(reference) || reference.includes('\0') || /^(?:\/|[a-z]+:)/i.test(reference)) throw new Error(`Invalid asset reference: ${reference}`);
   const parts = owner.split('/').slice(0, -1);
@@ -104,7 +104,10 @@ export async function prepareMap(provider, path) {
   if (data.orientation !== 'orthogonal' || data.infinite || !Number.isInteger(data.width) || !Number.isInteger(data.height) || data.width * data.height > 4000000 || !(data.tilewidth > 0 && data.tileheight > 0)) throw new Error(`Unsupported map: ${path}`);
   const definitions = new Map(),
     images = new Map();
+  const firstgids = new Set();
   for (const entry of data.tilesets || []) {
+    if (!Number.isInteger(entry.firstgid) || entry.firstgid < 1 || firstgids.has(entry.firstgid)) throw new Error(`Invalid tileset firstgid in ${path}`);
+    firstgids.add(entry.firstgid);
     const owner = entry.source ? resolvePath(path, entry.source) : path;
     const ts = entry.source ? JSON.parse(await provider.text(owner)) : entry;
     if (ts.image) throw new Error(`Atlas tileset unsupported: ${owner}`);
@@ -114,6 +117,7 @@ export async function prepareMap(provider, path) {
     }));
     entry.tilecount = ts.tilecount;
     for (const tile of entry.tiles) {
+      if (!Number.isInteger(tile.id) || tile.id < 0) throw new Error(`Invalid local tile ID in ${owner}`);
       if (!tile.image) continue;
       const image = resolvePath(owner, tile.image);
       if (!provider.has(image)) throw new Error(`Missing image: ${path} → ${owner} → ${image}`);
@@ -122,7 +126,11 @@ export async function prepareMap(provider, path) {
       definitions.set(gid, {
         ...tile,
         image,
-        owner
+        owner,
+        firstgid: entry.firstgid,
+        localId: tile.id,
+        tileoffset: ts.tileoffset,
+        objectalignment: ts.objectalignment
       });
     }
   }
@@ -131,6 +139,8 @@ export async function prepareMap(provider, path) {
     if (layer.type === 'group' || layer.chunks) throw new Error(`Unsupported layer in ${path}`);
     if (layer.type === 'imagelayer' && layer.image) throw new Error(`Image layer unsupported: ${path}`);
     if (layer.type === 'tilelayer') {
+      layer.width ??= data.width;
+      layer.height ??= data.height;
       if (layer.encoding === 'base64' && layer.compression === 'gzip' && typeof layer.data === 'string') {
         const bytes = ungzip(Uint8Array.from(atob(layer.data), c => c.charCodeAt(0)));
         const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -140,7 +150,7 @@ export async function prepareMap(provider, path) {
         delete layer.encoding;
         delete layer.compression;
       }
-      if (!Array.isArray(layer.data) || layer.data.length !== data.width * data.height) throw new Error(`Invalid numeric tile layer: ${path}`);
+      if (!Array.isArray(layer.data) || layer.data.length !== (layer.width ?? data.width) * (layer.height ?? data.height)) throw new Error(`Invalid numeric tile layer: ${path}`);
       for (const gid of layer.data) {
         if (!Number.isInteger(gid) || gid < 0 || gid > 0xffffffff) throw new Error('Invalid GID');
         if (gidValue(gid)) used.add(gidValue(gid));
@@ -149,10 +159,13 @@ export async function prepareMap(provider, path) {
     for (const o of layer.objects || []) if (o.gid) used.add(gidValue(o.gid));
   }
   for (const gid of used) {
+    const entry = [...data.tilesets].sort((a, b) => b.firstgid - a.firstgid).find(e => e.firstgid <= gid);
     const def = definitions.get(gid);
+    if (def && def.firstgid !== entry?.firstgid) throw new Error(`Tile outside owning tileset range: ${gid} in ${path}`);
     if (!def) throw new Error(`Unknown GID ${gid} in ${path}`);
     images.set(def.image, def);
   }
+  data.resolvedTiles = Object.fromEntries(definitions);
   return {
     data,
     definitions,
