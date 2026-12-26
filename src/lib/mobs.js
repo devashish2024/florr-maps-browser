@@ -20,7 +20,7 @@ export const mobmap = new Map([
   [73, "leafbug_shiny"], [74, "crab_mecha"], [75, "assembler"],
   [76, "barrel"], [77, "beetle_mummy"], [78, "beetle_pharaoh"],
   [79, "tomb"], [80, "silverfish"], [81, "garbage"],
-  [82, "ant_soldier_diver"], [83, "ghost"],
+  [82, "ant_soldier_diver"], [83, "ghost"], [85, "scarab"], [86, "scarab_golden"],
   [87, "hermit_crab"], [88, "squid"], [89, "treasure_chest"],
   [90, "kraken"], [91, "cannon"], [92, "pistol_shrimp"]
 ]);
