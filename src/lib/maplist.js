@@ -2,7 +2,6 @@ import { fetchTextWithMeta, fetchWithTimeout } from "./proxy.js";
 
 const MAPS_LIST_URL = "https://florr.io/static/i18n/en_US/maps.txt";
 const MANUAL_MAPS_MANIFEST_URL = "/manual_maps/manifest.json";
-const PYRAMID_MAP_ID = "pyramid";
 let manualMapManifestPromise = null;
 
 const MAP_ORDER = [
@@ -95,8 +94,6 @@ export const loadMapList = async (onStatus) => {
     const id = match[1]?.trim();
     if (id) ids.add(id);
   }
-
-  ids.add(PYRAMID_MAP_ID);
 
   const meta = [];
   for (const id of ids) {

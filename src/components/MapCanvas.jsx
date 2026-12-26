@@ -675,7 +675,7 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, onMapC
               const contents = [];
               contents.push(["[spawn_mobs]", "#ffaaff"]);
               const rarityText = "rarity: " + spawner.effectiveRarity.toLowerCase();
-              if (spawner.forcedRarityName && spawner.baseRarity !== spawner.effectiveRarity) {
+              if (spawner.baseRarity !== spawner.effectiveRarity) {
                 contents.push([rarityText, spawner.color]);
                 contents.push({ text: "rarity: " + spawner.baseRarity.toLowerCase(), fill: "#9aa0a6", strike: true });
               } else {
@@ -687,10 +687,15 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, onMapC
 
               // Color force_rarity by its rarity level
               if (!isNaN(spawner.forceRarity)) {
-                const forceRarityName = rarityFromId(spawner.forceRarity);
+                const forceRarityName = spawner.forcedRarityName || rarityFromId(spawner.forceRarity);
                 const forceRarityText = "force_rarity: " + (forceRarityName ? forceRarityName.toLowerCase() : spawner.forceRarity);
                 const rarityColored = colorRarityInText(forceRarityText);
                 contents.push(rarityColored || [forceRarityText, "#facbcb"]);
+              }
+
+              if (spawner.maxRarityName) {
+                const maxRarityText = "max_rarity: " + spawner.maxRarityName.toLowerCase();
+                contents.push(colorRarityInText(maxRarityText) || [maxRarityText, "#facbcb"]);
               }
 
               if (!isNaN(spawner.team)) contents.push(["team: " + spawner.team, "#facbcb"]);
@@ -702,7 +707,7 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, onMapC
               // Add custom properties, excluding ones already shown
               const customProps = getObjectProperties(spawner.rawObj).filter(
                 ([text]) => !text.includes("difficulty:") && !text.includes("density:") && !text.includes("extra_spawn_delay:") &&
-                  !text.includes("force_rarity:") && !text.includes("team:") && !text.includes("mobs:")
+                  !text.includes("force_rarity:") && !text.includes("max_rarity:") && !text.includes("team:") && !text.includes("mobs:")
               );
               for (const prop of customProps) {
                 contents.push(prop);

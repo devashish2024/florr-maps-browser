@@ -1,5 +1,5 @@
 import { ungzip } from "pako";
-import { effectiveRarityFromSpawner } from "./color.js";
+import { effectiveRarityFromSpawner, rarityIdFromValue } from "./color.js";
 import { revmap, biomeSpawns } from "./mobs.js";
 import { getMapRaw } from "./maploader.js";
 
@@ -204,20 +204,24 @@ export const parseMap = (mapId) => {
           const difficulty = getProperty("difficulty", obj.properties);
           const density = getProperty("density", obj.properties);
           const extraSpawnDelay = getProperty("extra_spawn_delay", obj.properties);
-          const forceRarity = getProperty("force_rarity", obj.properties);
+          const forceRarityValue = getPropertyStr("force_rarity", obj.properties);
+          const forceRarity = rarityIdFromValue(forceRarityValue) ?? NaN;
+          const maxRarityValue = getPropertyStr("max_rarity", obj.properties);
+          const maxRarity = rarityIdFromValue(maxRarityValue);
           const team = getProperty("team", obj.properties);
           const mobstr = getPropertyStr("mobs", obj.properties);
 
           const { mobs, isBiome, biomeName, biomeWeight } = extractBiomeMobs(mobstr);
-          const rarityInfo = effectiveRarityFromSpawner(difficulty, forceRarity);
+          const rarityInfo = effectiveRarityFromSpawner(difficulty, forceRarity, maxRarity);
           const { points, width, height, isPoint } = buildObjectPath(obj, w, h);
 
           mobSpawners.push({
             id: obj.id, x: obj.x, y: obj.y, width, height,
-            mobs, points, difficulty, density, extraSpawnDelay, forceRarity, team,
+            mobs, points, difficulty, density, extraSpawnDelay, forceRarity, maxRarity, team,
             color: rarityInfo.effectiveColor,
             baseRarity: rarityInfo.baseRarity,
             forcedRarityName: rarityInfo.forcedRarity,
+            maxRarityName: rarityInfo.maxRarity,
             effectiveRarity: rarityInfo.effectiveRarity,
             biomeWeight,
             big: width > 25252 && height > 25252, rawObj: obj, isBiome, biomeName, isPoint,
