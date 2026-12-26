@@ -4,6 +4,22 @@ const FLORR_PROXY_PREFIX =
 
 const TEXT_CACHE_NAME = "florr-map-browser-text-cache-v1";
 const TEXT_CACHE_META_PREFIX = "florr-map-browser:text-meta:";
+const DEFAULT_FETCH_TIMEOUT_MS = 15000;
+
+export const fetchWithTimeout = async (url, options = {}, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS) => {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } catch (error) {
+    if (error?.name === "AbortError") {
+      throw new Error(`Request timed out after ${timeoutMs}ms: ${url}`);
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+};
 
 const canUsePersistentCache = () => {
   return typeof caches !== "undefined" && typeof localStorage !== "undefined";
@@ -79,15 +95,17 @@ export const withFlorProxy = (url, skipCache) => {
 };
 
 export const fetchText = async (url, skipCache, options = {}) => {
-  const { ttlMs = 0, cacheKey = url } = options;
+  const { ttlMs = 0, cacheKey = url, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS } = options;
   if (!skipCache) {
     const cached = await readCachedText(cacheKey, ttlMs);
     if (cached) return cached.text;
   }
 
-  const response = await fetch(withFlorProxy(url, skipCache));
+  const response = await fetchWithTimeout(withFlorProxy(url, skipCache), {}, timeoutMs);
   if (!response.ok) {
-    throw new Error(`Failed to fetch ${url}: ${response.status} ${response.statusText}`);
+    const error = new Error(`Failed to fetch ${url}: ${response.status} ${response.statusText}`);
+    error.status = response.status;
+    throw error;
   }
   const text = await response.text();
   if (ttlMs > 0) {
@@ -98,15 +116,17 @@ export const fetchText = async (url, skipCache, options = {}) => {
 };
 
 export const fetchTextWithMeta = async (url, skipCache, options = {}) => {
-  const { ttlMs = 0, cacheKey = url } = options;
+  const { ttlMs = 0, cacheKey = url, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS } = options;
   if (!skipCache) {
     const cached = await readCachedText(cacheKey, ttlMs);
     if (cached) return cached;
   }
 
-  const response = await fetch(withFlorProxy(url, skipCache));
+  const response = await fetchWithTimeout(withFlorProxy(url, skipCache), {}, timeoutMs);
   if (!response.ok) {
-    throw new Error(`Failed to fetch ${url}: ${response.status} ${response.statusText}`);
+    const error = new Error(`Failed to fetch ${url}: ${response.status} ${response.statusText}`);
+    error.status = response.status;
+    throw error;
   }
   const text = await response.text();
   const lastFetched = response.headers.get("x-last-fetched");

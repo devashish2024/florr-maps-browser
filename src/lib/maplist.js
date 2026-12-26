@@ -1,10 +1,12 @@
-import { fetchTextWithMeta } from "./proxy.js";
+import { fetchTextWithMeta, fetchWithTimeout } from "./proxy.js";
 
 const MAPS_LIST_URL = "https://florr.io/static/i18n/en_US/maps.txt";
+const MANUAL_MAPS_MANIFEST_URL = "/manual_maps/manifest.json";
 const PYRAMID_MAP_ID = "pyramid";
+let manualMapManifestPromise = null;
 
 const MAP_ORDER = [
-  "Garden", "Desert", "Ocean", "Jungle", "Ant Hell", "Sewers", "Hel",
+  "Garden", "Desert", "Ocean", "Shipwreck", "Jungle", "Ant Hell", "Sewers", "Hel",
   "Factory", "Training Grounds", "Crystal Room", "Worm", "Ant Hole",
   "Rift: Garden", "Rift: Ant Hell", "Rift: Factory", "Rift: Hel",
   "Rift: Ocean", "Rift: Sewers", "Rift: Victory", "Rift: Pyramid", "Pyramid"
@@ -46,10 +48,45 @@ const compareMeta = (a, b) => {
   return a.name.localeCompare(b.name);
 };
 
+export const loadManualMapManifest = async () => {
+  if (manualMapManifestPromise) return manualMapManifestPromise;
+
+  manualMapManifestPromise = (async () => {
+    try {
+      const response = await fetchWithTimeout(MANUAL_MAPS_MANIFEST_URL, {}, 8000);
+      if (!response.ok) throw new Error(`Manual map manifest returned ${response.status}`);
+      const manifest = await response.json();
+      if (!Array.isArray(manifest.maps)) return [];
+
+      return manifest.maps.filter((map) =>
+        typeof map?.id === "string" &&
+        /^[a-z0-9_-]+(?:\/[a-z0-9_-]+)*$/i.test(map.id) &&
+        (map.updatedAt == null || (typeof map.updatedAt === "string" && !Number.isNaN(Date.parse(map.updatedAt))))
+      ).map((map) => ({
+        id: map.id,
+        name: toMapName(map.id),
+        manualPath: `/manual_maps/${map.id}.tmj`,
+        manualUpdatedAt: map.updatedAt || null,
+      }));
+    } catch (error) {
+      console.warn("Failed to load manual map manifest:", error);
+      return [];
+    }
+  })();
+  return manualMapManifestPromise;
+};
+
 export const loadMapList = async (onStatus) => {
   onStatus?.("Loading map list...");
 
-  const { text: content, lastFetched } = await fetchTextWithMeta(MAPS_LIST_URL);
+  let content = "";
+  let lastFetched = null;
+  try {
+    ({ text: content, lastFetched } = await fetchTextWithMeta(MAPS_LIST_URL));
+  } catch (error) {
+    console.warn("Failed to load official map list; using manual maps if available:", error);
+  }
+  const manualMaps = await loadManualMapManifest();
   const ids = new Set();
 
   for (const line of content.split(/\r?\n/)) {
@@ -79,6 +116,12 @@ export const loadMapList = async (onStatus) => {
     meta.push({ id, name: toMapName(id), ok: false, fetched: false, candidate: true });
   }
 
+  for (const manualMap of manualMaps) {
+    const existing = meta.find((map) => map.id === manualMap.id);
+    if (existing) Object.assign(existing, manualMap);
+    else meta.push({ ...manualMap, ok: false, fetched: false });
+  }
+
   meta.sort(compareMeta);
 
   onStatus?.(`Loaded map list (${meta.length} maps).`);
@@ -93,7 +136,7 @@ export const loadArchivedMapList = async (onStatus) => {
   ];
 
   try {
-    const response = await fetch("/archived_maps/");
+    const response = await fetchWithTimeout("/archived_maps/");
     if (response.ok) {
       const html = await response.text();
       const ids = [];

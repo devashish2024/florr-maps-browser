@@ -11,10 +11,24 @@ export const getTilesetLastFetched = () => tilesetLastFetched;
 export const loadTiles = async (onStatus, skipCache) => {
   onStatus?.("Loading tileset...");
 
-  const { text: raw, lastFetched } = await fetchTextWithMeta(TILESET_URL, skipCache, {
-    ttlMs: ONE_YEAR_MS,
-    cacheKey: "tileset.tsj",
-  });
+  let raw;
+  let lastFetched;
+  try {
+    ({ text: raw, lastFetched } = await fetchTextWithMeta(TILESET_URL, skipCache, {
+      ttlMs: ONE_YEAR_MS,
+      cacheKey: "tileset.tsj",
+    }));
+  } catch (officialError) {
+    try {
+      raw = await fetchText("/manual_tiles/tileset.tsj", true);
+      lastFetched = new Date().toISOString();
+      console.warn("Using the local manual tileset because the official tileset failed:", officialError);
+    } catch (manualError) {
+      console.warn("No usable official or manual tileset; continuing without tile sprites:", manualError);
+      tilesetLastFetched = null;
+      return { tiles: new Map(), tileFileEntries: [], rawTileset: "{}" };
+    }
+  }
   tilesetLastFetched = lastFetched;
   const tileset = JSON.parse(raw);
 
@@ -30,10 +44,20 @@ export const loadTiles = async (onStatus, skipCache) => {
   const results = await Promise.allSettled(
     uniqueImages.map(async (image, idx) => {
       const url = `${TILES_BASE_URL}/${image}`;
-      const svg = await fetchText(url, skipCache, {
-        ttlMs: ONE_YEAR_MS,
-        cacheKey: `tile:${image}`,
-      });
+      let svg;
+      try {
+        svg = await fetchText(url, skipCache, {
+          ttlMs: ONE_YEAR_MS,
+          cacheKey: `tile:${image}`,
+        });
+      } catch (officialError) {
+        try {
+          svg = await fetchText(`/manual_tiles/${image}`, true);
+          console.warn(`Using local manual tile ${image} after official fetch failed:`, officialError);
+        } catch {
+          throw officialError;
+        }
+      }
       return { image, svg, idx };
     })
   );

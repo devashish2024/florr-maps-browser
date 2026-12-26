@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { getMapLastFetched, refreshMap } from "../lib/maploader.js";
+import { getMapLastFetched, getMapSource, getMapUpdatedAt } from "../lib/maploader.js";
 
 function timeAgo(isoString) {
   if (!isoString) return "unknown";
@@ -68,6 +68,8 @@ export default function MapListViewer({ mapList, archivedMapList = [], mapListLa
         <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
           {available.map((m) => {
             const lf = getMapLastFetched(m.id);
+            const manual = m.source === "manual" || getMapSource(m.id) === "manual";
+            const updatedAt = m.manualUpdatedAt || getMapUpdatedAt(m.id);
             return (
               <div
                 key={m.id}
@@ -86,12 +88,14 @@ export default function MapListViewer({ mapList, archivedMapList = [], mapListLa
                 onMouseLeave={(e) => (e.currentTarget.style.background = "#222")}
               >
                 <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <span>🗺️</span>
+                  <span>{manual ? "⚠️" : "🗺️"}</span>
                   <span style={{ color: "#e8e8e8" }}>{m.name}</span>
                   <span style={{ color: "#555", fontSize: 12 }}>{m.id}.tmj</span>
                 </span>
-                <span style={{ color: "#666", fontSize: 12, flexShrink: 0, marginLeft: 12 }}>
-                  {lf ? `fetched ${timeAgo(lf)}` : ""}
+                <span style={{ color: manual ? "#d6a84b" : "#666", fontSize: 12, flexShrink: 0, marginLeft: 12 }}>
+                  {manual
+                    ? `⚠️ manual copy · updated ${updatedAt ? new Date(updatedAt).toLocaleDateString() : "date not set"}`
+                    : lf ? `fetched ${timeAgo(lf)}` : ""}
                 </span>
               </div>
             );

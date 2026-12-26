@@ -20,13 +20,17 @@ export const mobmap = new Map([
   [73, "leafbug_shiny"], [74, "crab_mecha"], [75, "assembler"],
   [76, "barrel"], [77, "beetle_mummy"], [78, "beetle_pharaoh"],
   [79, "tomb"], [80, "silverfish"], [81, "garbage"],
-  [82, "ant_soldier_diver"], [83, "ghost"]
+  [82, "ant_soldier_diver"], [83, "ghost"],
+  [87, "hermit_crab"], [88, "squid"], [89, "treasure_chest"],
+  [90, "kraken"], [91, "cannon"], [92, "pistol_shrimp"]
 ]);
 
 export const revmap = new Map();
 for (const [id, sid] of mobmap) {
   revmap.set(sid, id);
 }
+revmap.set("soldier_diver_ant", 82);
+revmap.set("diver_soldier_ant", 82);
 
 // Biome-specific spawn zone configurations
 export const biomeSpawns = {
@@ -67,6 +71,23 @@ export const biomeSpawns = {
       "leech",
       "bubble",
       "sponge",
+    ]
+  },
+  shipwreck: {
+    displayName: "shipwreck",
+    mobs: [
+      "hermit_crab",
+      "squid",
+      "treasure_chest",
+      "kraken",
+      "cannon",
+      "pistol_shrimp",
+      "bubble",
+      "shell",
+      "crab",
+      "starfish",
+      "ant_soldier_diver",
+      "jellyfish",
     ]
   },
   jungle: {

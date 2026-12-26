@@ -8,7 +8,7 @@ import TilesetViewer from "./components/TilesetViewer.jsx";
 import SettingsViewer from "./components/SettingsViewer.jsx";
 import { loadTiles } from "./lib/tileset.js";
 import { loadMapList, loadArchivedMapList } from "./lib/maplist.js";
-import { ensureMapLoaded, ensureArchivedMapLoaded, refreshMap } from "./lib/maploader.js";
+import { ensureMapLoaded, ensureArchivedMapLoaded, refreshMap, getMapSource, getMapUpdatedAt } from "./lib/maploader.js";
 import { parseMap } from "./lib/tiled.js";
 import { svgToCanvas, svgToCanvasImage, imageUrlToCanvas } from "./lib/svgrender.js";
 import { fetchText } from "./lib/proxy.js";
@@ -161,7 +161,14 @@ export default function App() {
             });
             mapsDone++;
             if (!cancelled) setStatus(`Loading all maps... ${mapsDone}/${mapsTotal}`);
-            return { ...m, ok, disabled: !ok, fetched: true };
+            return {
+              ...m,
+              ok,
+              disabled: !ok,
+              fetched: true,
+              source: ok ? getMapSource(m.id) : null,
+              manualUpdatedAt: ok && getMapSource(m.id) === "manual" ? getMapUpdatedAt(m.id) : m.manualUpdatedAt,
+            };
           })
         );
         if (cancelled) return;
@@ -193,6 +200,7 @@ export default function App() {
 
         if (!startMap) {
           setStatus("No maps available.");
+          setLoading(false);
           return;
         }
 
@@ -280,6 +288,7 @@ export default function App() {
       } catch (err) {
         console.error(err);
         setStatus("Error: " + err.message);
+        if (!cancelled) setLoading(false);
       }
     };
 
@@ -331,7 +340,14 @@ export default function App() {
         const ok = await refreshMap(m.id);
         done++;
         setStatus(`Refreshing maps... ${done}/${total}`);
-        return { ...m, ok, disabled: !ok, fetched: true };
+        return {
+          ...m,
+          ok,
+          disabled: !ok,
+          fetched: true,
+          source: ok ? getMapSource(m.id) : null,
+          manualUpdatedAt: ok && getMapSource(m.id) === "manual" ? getMapUpdatedAt(m.id) : m.manualUpdatedAt,
+        };
       })
     );
     const updated = results

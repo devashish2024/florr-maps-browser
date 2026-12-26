@@ -1,5 +1,5 @@
-import { fetchTextWithMeta } from "./proxy.js";
-import { toMapName } from "./maplist.js";
+import { fetchTextWithMeta, fetchWithTimeout } from "./proxy.js";
+import { loadManualMapManifest, toMapName } from "./maplist.js";
 
 const MAPS_BASE_URL = "https://florr.io/static/maps";
 const ONE_WEEK_MS = 7 * 24 * 60 * 60 * 1000;
@@ -8,24 +8,52 @@ const ONE_WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 const mapCache = new Map();
 // In-memory cache: mapId -> last-fetched timestamp string
 const mapLastFetched = new Map();
+const mapSources = new Map();
+const mapUpdatedAt = new Map();
+
+const loadOfficialOrManualMap = async (id, skipCache) => {
+  try {
+    const { text, lastFetched } = await fetchTextWithMeta(`${MAPS_BASE_URL}/${id}.tmj`, skipCache, {
+      ttlMs: ONE_WEEK_MS,
+      cacheKey: `map:${id}`,
+    });
+    return { text, source: "official", lastFetched, updatedAt: lastFetched || new Date().toISOString() };
+  } catch (officialError) {
+    const manualMap = (await loadManualMapManifest()).find((map) => map.id === id);
+    if (!manualMap) throw officialError;
+
+    const url = `${manualMap.manualPath}?updated=${encodeURIComponent(manualMap.manualUpdatedAt || Date.now())}`;
+    const response = await fetchWithTimeout(url);
+    if (!response.ok) {
+      throw new Error(`Official map failed (${officialError.message}); manual map ${manualMap.manualPath} returned ${response.status}`);
+    }
+    return {
+      text: await response.text(),
+      source: "manual",
+      lastFetched: response.headers.get("last-modified") || new Date().toISOString(),
+      updatedAt: manualMap.manualUpdatedAt || response.headers.get("last-modified") || new Date().toISOString(),
+    };
+  }
+};
+
+const saveLoadedMap = (id, result) => {
+  mapCache.set(id, result.text);
+  mapLastFetched.set(id, result.lastFetched || new Date().toISOString());
+  mapSources.set(id, result.source);
+  mapUpdatedAt.set(id, result.updatedAt || result.lastFetched || new Date().toISOString());
+};
 
 export const ensureMapLoaded = async (id, onStatus) => {
   if (mapCache.has(id)) return true;
 
   onStatus?.(`Loading map ${toMapName(id)}...`);
 
-  const url = `${MAPS_BASE_URL}/${id}.tmj`;
-
   try {
-    const { text: raw, lastFetched } = await fetchTextWithMeta(url, false, {
-      ttlMs: ONE_WEEK_MS,
-      cacheKey: `map:${id}`,
-    });
-    mapCache.set(id, raw);
-    mapLastFetched.set(id, lastFetched || new Date().toISOString());
+    const result = await loadOfficialOrManualMap(id, false);
+    saveLoadedMap(id, result);
     return true;
   } catch (err) {
-    console.error(`Failed to load map ${id}:`, err);
+    console.warn(`Failed to load map ${id}:`, err);
     return false;
   }
 };
@@ -33,16 +61,12 @@ export const ensureMapLoaded = async (id, onStatus) => {
 export const refreshMap = async (id) => {
   mapCache.delete(id);
   mapLastFetched.delete(id);
-
-  const url = `${MAPS_BASE_URL}/${id}.tmj`;
+  mapSources.delete(id);
+  mapUpdatedAt.delete(id);
 
   try {
-    const { text: raw, lastFetched } = await fetchTextWithMeta(url, true, {
-      ttlMs: ONE_WEEK_MS,
-      cacheKey: `map:${id}`,
-    });
-    mapCache.set(id, raw);
-    mapLastFetched.set(id, lastFetched || new Date().toISOString());
+    const result = await loadOfficialOrManualMap(id, true);
+    saveLoadedMap(id, result);
     return true;
   } catch {
     return false;
@@ -56,7 +80,7 @@ export const ensureArchivedMapLoaded = async (id, onStatus) => {
   onStatus?.(`Loading archived map ${id}...`);
 
   try {
-    const response = await fetch(`/archived_maps/${id}.tmj`);
+    const response = await fetchWithTimeout(`/archived_maps/${id}.tmj`);
     if (!response.ok) {
       console.error(`Failed to load archived map ${id}: ${response.status}`);
       return false;
@@ -73,6 +97,8 @@ export const ensureArchivedMapLoaded = async (id, onStatus) => {
 
 export const getMapRaw = (id) => mapCache.get(id);
 export const getMapLastFetched = (id) => mapLastFetched.get(id) || null;
+export const getMapSource = (id) => mapSources.get(id) || null;
+export const getMapUpdatedAt = (id) => mapUpdatedAt.get(id) || null;
 export const getAllMapLastFetched = () => Object.fromEntries(mapLastFetched);
 export const isMapLoaded = (id) => mapCache.has(id);
 

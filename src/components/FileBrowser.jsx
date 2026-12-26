@@ -1,13 +1,16 @@
 import { useState, useMemo, useCallback, useEffect, useRef } from "react";
 import JSZip from "jszip";
 import { withFlorProxy } from "../lib/proxy";
+import { getMapSource } from "../lib/maploader.js";
 
 const FILE_URLS = {
   readme: null,
   help: null,
   tileset: "https://florr.io/static/tiles/tileset.tsj",
   maplist: "https://florr.io/static/i18n/en_US/maps.txt",
-  map: (id) => `https://florr.io/static/maps/${id}.tmj`,
+  map: (id) => getMapSource(id) === "manual"
+    ? `/manual_maps/${id}.tmj`
+    : `https://florr.io/static/maps/${id}.tmj`,
   archived_map: (id) => `/archived_maps/${id}.tmj`,
   tile: (name) => `https://florr.io/static/tiles/${name}`,
 };
@@ -180,7 +183,9 @@ function collectFolderFiles(node) {
   if (node.type === "file") {
     return [{
       name: `${node.map.id}.tmj`,
-      url: `https://florr.io/static/maps/${node.map.id}.tmj`,
+      url: node.map.source === "manual"
+        ? `/manual_maps/${node.map.id}.tmj`
+        : `https://florr.io/static/maps/${node.map.id}.tmj`,
     }];
   }
 
@@ -288,7 +293,7 @@ export default function FileBrowser({ mapList, archivedMapList, tileFiles, curre
     return (
       <FileItem
         key={map.id}
-        icon={map.disabled ? "⚠️" : "🗺️"}
+        icon={map.disabled || map.source === "manual" ? "⚠️" : "🗺️"}
         name={`${map.id}.tmj`}
         label={map.disabled ? `${map.name} (error)` : map.name}
         secondaryLabel={fileName}
@@ -420,7 +425,10 @@ export default function FileBrowser({ mapList, archivedMapList, tileFiles, curre
                 name="maps"
                 expanded={mapsExpanded}
                 onToggle={() => setMapsExpanded(!mapsExpanded)}
-                onContextMenu={(e) => openFolderContextMenu(e, "maps", sortedMaps.filter(m => !m.disabled).map(m => ({ name: `${m.id}.tmj`, url: `https://florr.io/static/maps/${m.id}.tmj` })))}
+                onContextMenu={(e) => openFolderContextMenu(e, "maps", sortedMaps.filter(m => !m.disabled).map(m => ({
+                  name: `${m.id}.tmj`,
+                  url: m.source === "manual" ? `/manual_maps/${m.id}.tmj` : `https://florr.io/static/maps/${m.id}.tmj`,
+                })))}
               />
               {/* maps/archived/ folder - nested under maps */}
               {mapsExpanded && archivedMapList.length > 0 && (
