@@ -290,13 +290,37 @@ export default function MapCanvas({ mapData, sprites, mobSprites, mapKey, mapId 
         }
       } catch { /* unavailable storage */ }
     }
-    if (target) {
-      st.camera.x = target.x; st.camera.y = target.y;
-      st.camera.rx = mapData.width * .5; st.camera.ry = mapData.height * .5;
-      callbacks.current.onCameraTargetApplied?.();
-    } else if (!restored) glideToCheckpoint();
-    clampFov(); updateGameScale(st.camera.fovR); clampViewerCenter();
-    st.wrapAlpha = initial ? 1 : 0;
+    if (initial) {
+      if (target) {
+        st.camera.x = target.x; st.camera.y = target.y;
+        st.camera.rx = mapData.width * .5; st.camera.ry = mapData.height * .5;
+        callbacks.current.onCameraTargetApplied?.();
+      } else if (!restored) glideToCheckpoint();
+      clampFov(); updateGameScale(st.camera.fovR); clampViewerCenter();
+      // The original dark reveal played on the first map load.
+      st.wrapAlpha = 1;
+    } else {
+      // Match the original map transition: start from the map center and
+      // ease toward a warp destination, or zoom from overview to normal view.
+      if (target) {
+        st.camera.x = target.x; st.camera.y = target.y;
+        st.camera.rx = mapData.width * .5; st.camera.ry = mapData.height * .5;
+        clampFov();
+        updateGameScale(st.camera.fovR);
+        clampViewerCenter();
+        callbacks.current.onCameraTargetApplied?.();
+      } else {
+        glideToCheckpoint();
+        if (callbacks.current.mapId !== 'hel' && callbacks.current.mapId !== 'br/hel') {
+          st.camera.fovR = .52;
+          st.camera.fov = .25;
+          clampFov();
+          updateGameScale(st.camera.fovR);
+          clampViewerCenter();
+        }
+      }
+      st.wrapAlpha = 0;
+    }
     st.tooltips.clear();
 
     // --- Event handlers ---
