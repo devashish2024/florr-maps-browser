@@ -47,10 +47,14 @@ export class TileRenderer {
     this.canvas = new OffscreenCanvas(width, height);
     // Pointer-only frames reuse this color buffer. WebGL's default disposable
     // backbuffer cannot be relied on after presentation/compositing.
-    this.gl = this.canvas.getContext('webgl2',{preserveDrawingBuffer:true});
-    if (!this.gl) throw new Error('WebGL2 not supported.');
+    try { this.gl = this.canvas.getContext('webgl2',{preserveDrawingBuffer:true}); }
+    catch { this.gl = null; }
+    this.ctx = this.gl ? null : this.canvas.getContext('2d');
+    if (!this.gl && !this.ctx) throw new Error('Neither WebGL2 nor Canvas 2D is available.');
+    this.backend = this.gl ? 'webgl2' : 'canvas2d';
     this.initialSprites = sprites;
     this.cache = new BudgetCache({ maxEntries: 2, maxBytes: GPU_BUDGET, dispose: bundle => this.release(bundle) });
+    this.commandCache = new BudgetCache({maxEntries:2,maxBytes:Infinity});
     this.lost = false;
     this.disposed = false;
     this.onLost = event => { event.preventDefault(); this.lost = true; this.onInvalidate?.(); };
@@ -63,9 +67,11 @@ export class TileRenderer {
       this.resize(this.canvas.width,this.canvas.height);
       this.onInvalidate?.();
     };
-    this.canvas.addEventListener?.('webglcontextlost',this.onLost);
-    this.canvas.addEventListener?.('webglcontextrestored',this.onRestored);
-    this.setup();
+    if (this.gl) {
+      this.canvas.addEventListener?.('webglcontextlost',this.onLost);
+      this.canvas.addEventListener?.('webglcontextrestored',this.onRestored);
+      this.setup();
+    }
     this.resize(width,height);
   }
   setup() {
@@ -161,9 +167,71 @@ export class TileRenderer {
       throw error;
     }
   }
+  prepareCanvas(layers,tileW,tileH,definitions,renderorder,identity) {
+    let prepared = this.commandCache.get(identity);
+    if (prepared) return prepared;
+    const commands = mapDrawCommands(layers,tileW,tileH,definitions,renderorder)
+      .map(command => ({...command,bounds:quadBounds(command.quad,command.rotation)}));
+    prepared = {commands,index:new SpatialIndex(commands)};
+    return this.commandCache.set(identity,prepared,commands.length*64);
+  }
+  renderCanvas(scale,x,y,w,h,tileW,tileH,layers,definitions,renderorder,showObjects,identity,frame) {
+    const start = performance.now();
+    const prepared = this.prepareCanvas(layers,tileW,tileH,definitions,renderorder,identity);
+    const ctx = this.ctx;
+    ctx.clearRect(0,0,this.canvas.width,this.canvas.height);
+    ctx.imageSmoothingEnabled = false;
+    ctx.save();
+    ctx.setTransform(1/scale,0,0,1/scale,-x/scale,-y/scale);
+    const viewport = [x-scale,y-scale,x+w+scale,y+h+scale];
+    const commands = prepared.index.query(viewport);
+    let processedInstances = 0;
+    for (const command of commands) {
+      if (command.object && !showObjects) continue;
+      const image = this.initialSprites.get(command.raw & 0x0fffffff);
+      if (!image) continue;
+      const [qx,qy,qw,qh] = command.quad;
+      const raw = command.raw >>> 0;
+      const horizontal = !!(raw & 0x80000000), vertical = !!(raw & 0x40000000), diagonal = !!(raw & 0x20000000);
+      let a,b,c,d,e,f;
+      if (diagonal) {
+        a = 0; b = vertical ? -1 : 1;
+        c = horizontal ? -1 : 1; d = 0;
+        e = horizontal ? 1 : 0; f = vertical ? 1 : 0;
+      } else {
+        a = horizontal ? -1 : 1; b = 0;
+        c = 0; d = vertical ? -1 : 1;
+        e = horizontal ? 1 : 0; f = vertical ? 1 : 0;
+      }
+      ctx.save();
+      ctx.globalAlpha = command.opacity;
+      ctx.translate(qx,qy);
+      ctx.rotate(command.rotation);
+      ctx.scale(qw,qh);
+      ctx.transform(a,b,c,d,e,f);
+      ctx.scale(1/image.width,1/image.height);
+      ctx.drawImage(image,0,0);
+      ctx.restore();
+      processedInstances++;
+    }
+    ctx.restore();
+    this.lastFrame = frame;
+    this.stats = {cpuSubmissionMs:performance.now()-start,drawCalls:processedInstances,textureBinds:0,
+      processedInstances,totalInstances:prepared.commands.length,visibleBatches:commands.length,
+      totalBatches:prepared.commands.length,textureCount:0,artworkImageCount:this.initialSprites.size,
+      estimatedTextureBytes:0,commandCache:this.commandCache.snapshot(),cachedTerrain:false,backend:'canvas2d'};
+    publishPerformance('renderer',this.stats);
+    publishPerformance('inspectVisible',()=>{
+      let tiles=0,objects=0;
+      for(const command of prepared.commands) if((showObjects||!command.object)&&intersects(command.bounds,viewport)) {
+        if(command.object) objects++; else tiles++;
+      }
+      return {visibleTileCount:tiles,visibleObjectCount:objects,visibilityTest:'quad AABB with one-pixel margin',...this.stats};
+    });
+  }
   release(bundle) {
     // The driver already discarded handles belonging to a lost context.
-    if (this.lost) return;
+    if (!this.gl || this.lost) return;
     this.gl.deleteBuffer(bundle.buffer);
     for(const page of bundle.pages) this.gl.deleteTexture(page.texture);
   }
@@ -171,12 +239,15 @@ export class TileRenderer {
     if (this.disposed) return;
     this.disposed = true;
     this.cache.clear();
-    if (!this.lost) {
+    this.commandCache.clear();
+    if (this.gl && !this.lost) {
       this.gl.deleteBuffer(this.vertices); this.gl.deleteVertexArray(this.vao); this.gl.deleteProgram(this.program);
     }
-    this.canvas.removeEventListener?.('webglcontextlost',this.onLost);
-    this.canvas.removeEventListener?.('webglcontextrestored',this.onRestored);
-    if (!this.lost) this.gl.getExtension('WEBGL_lose_context')?.loseContext();
+    if (this.gl) {
+      this.canvas.removeEventListener?.('webglcontextlost',this.onLost);
+      this.canvas.removeEventListener?.('webglcontextrestored',this.onRestored);
+      if (!this.lost) this.gl.getExtension('WEBGL_lose_context')?.loseContext();
+    }
     this.initialSprites = null;
     this.active = null;
     this.lastFrame = null;
@@ -186,8 +257,10 @@ export class TileRenderer {
   }
   resize(width,height) {
     this.canvas.width = width; this.canvas.height = height;
-    this.gl.viewport(0,0,width,height);
-    this.gl.uniform2f(this.uResolution,width,height);
+    if (this.gl) {
+      this.gl.viewport(0,0,width,height);
+      this.gl.uniform2f(this.uResolution,width,height);
+    }
     this.lastFrame = null;
   }
   render(scale,x,y,w,h,gw,gh,wf,hf,tileW,tileH,layers,definitions={},renderorder='right-down',showObjects=true,identity=layers) {
@@ -196,6 +269,10 @@ export class TileRenderer {
     if (this.lastFrame?.every((n,i)=>n===frame[i])) {
       this.stats = {...this.stats,drawCalls:0,textureBinds:0,processedInstances:0,cachedTerrain:true};
       publishPerformance('renderer',this.stats);
+      return;
+    }
+    if (!this.gl) {
+      this.renderCanvas(scale,x,y,w,h,tileW,tileH,layers,definitions,renderorder,showObjects,identity,frame);
       return;
     }
     const start = performance.now();
