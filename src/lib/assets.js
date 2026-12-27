@@ -5,13 +5,22 @@ import { publishPerformance } from './performance.js';
 export const imageBytes = image => image.width * image.height * 4;
 export class MapAssets {
   constructor() {
-    // Map weights include their image working set even when shared, so maps
-    // cannot pin unlimited artwork behind the decoded-image LRU's back.
-    this.maps = new BudgetCache({maxEntries:3,maxBytes:64*1024*1024});
+    // Prepared maps own their decoded sprite references. By default retain all
+    // prepared maps; users can set a finite map count in Settings.
+    this.maps = new BudgetCache({maxEntries:Infinity,maxBytes:Infinity});
     this.images = new BudgetCache({maxEntries:512,maxBytes:64*1024*1024});
     this.pendingImages = new Map();
     this.lastPreparationMs = 0;
     this.generation = 0;
+  }
+  setMapCacheLimit(limit) {
+    const count = Number.isFinite(limit) && limit > 0 ? Math.max(1,Math.floor(limit)) : Infinity;
+    this.maps.maxEntries = count;
+    this.maps.maxBytes = Infinity;
+    while (this.maps.entries.size > count) {
+      this.maps.delete(this.maps.entries.keys().next().value);
+      this.maps.evictions++;
+    }
   }
   snapshot() { return {maps:this.maps.snapshot(),decodedArtwork:this.images.snapshot(),lastPreparationMs:this.lastPreparationMs}; }
   async image(provider,path,definition,decode) {

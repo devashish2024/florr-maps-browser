@@ -19,6 +19,10 @@ const DEFAULT_SETTINGS = {
     disableTooltips: false, // Faster than showTooltips toggle (also disables hide-key)
     disableMobIcons: false, // Don't render mob sprites in tooltips
     disableSmoothCamera: false, // Instant camera movement
+
+    // Map assets: zero means keep every prepared map in memory.
+    mapCacheLimit: 0,
+    preloadAllMaps: true,
 };
 
 let _settings = { ...DEFAULT_SETTINGS };

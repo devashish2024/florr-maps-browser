@@ -266,6 +266,46 @@ export default function SettingsViewer() {
                 </Section>
 
                 <Section title="Performance / Compatibility">
+                    <div
+                        style={{
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            padding: "8px 0",
+                            gap: 12,
+                        }}
+                    >
+                        <div style={{ flex: 1 }}>
+                            <div style={{ color: "#e0e0e0", fontSize: 13 }}>Map Cache Limit</div>
+                            <div style={{ color: "#777", fontSize: 11, marginTop: 2 }}>
+                                Maximum prepared maps kept in memory. Use 0 for no limit; a smaller limit can evict preloaded maps.
+                            </div>
+                        </div>
+                        <input
+                            aria-label="Map cache limit"
+                            type="number"
+                            min="0"
+                            step="1"
+                            value={settings.mapCacheLimit}
+                            onChange={(e) => setSetting("mapCacheLimit", Math.max(0, Math.floor(Number(e.target.value) || 0)))}
+                            style={{
+                                width: 72,
+                                boxSizing: "border-box",
+                                background: "#252526",
+                                color: "#ddd",
+                                border: "1px solid #555",
+                                borderRadius: 4,
+                                padding: "5px 7px",
+                                fontSize: 12,
+                            }}
+                        />
+                    </div>
+                    <Toggle
+                        label="Preload All Maps"
+                        description="Prepare every map after the archive loads. Uses more memory and makes startup take longer."
+                        checked={settings.preloadAllMaps}
+                        onChange={(v) => setSetting("preloadAllMaps", v)}
+                    />
                     <Toggle
                         label="Half Canvas Resolution"
                         description="Render at 50% resolution (shows blurry/stretched) — significant FPS boost on weak GPUs"

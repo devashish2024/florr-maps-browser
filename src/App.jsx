@@ -12,6 +12,7 @@ import { svgToCanvasImage, imageUrlToCanvas } from "./lib/svgrender.js";
 import "./App.css";
 import { staticProvider, validateManifest } from './lib/archive.js';
 import { MapAssets, ArchiveAssets } from './lib/assets.js';
+import { getSettings, subscribeSettings } from './lib/settings.js';
 const base = import.meta.env.BASE_URL;
 const LEGACY_IDS = ['a', 'battle_royale', 'pvp_1', 'pvp_2', 'pvp_3', 'sewers_old'];
 const NAMED_MOB_SVG_SOURCES = new Map([["dummy", "/special/dummy.svg"], ["crystal", "/special/crystal.svg"], ["oracle", "/special/oracle.svg"], ["trader", "/special/trader.svg"], ["titan", "/special/titan.svg"], ["dev", "/special/dev.png"]]);
@@ -96,6 +97,11 @@ export default function App() {
   useEffect(() => {
     const owned = assets.current;
     return () => {owned.maps.clear();owned.archives.clear();};
+  }, []);
+  useEffect(() => {
+    const updateCacheLimit = () => assets.current.maps.setMapCacheLimit(getSettings().mapCacheLimit);
+    updateCacheLimit();
+    return subscribeSettings(updateCacheLimit);
   }, []);
   useEffect(() => {
     if (!loading && !refreshing) return;
@@ -269,6 +275,35 @@ export default function App() {
         id: path,
         name: path
       })));
+      if (getSettings().preloadAllMaps) {
+        const total = maps.length;
+        const initialMapId = new URLSearchParams(location.search).get('map') || requestedFile.current?.id;
+        const preloadList = initialMapId
+          ? [...maps.filter(map => map.id !== initialMapId),...maps.filter(map => map.id === initialMapId)]
+          : maps;
+        for (let index = 0; index < total; index++) {
+          if (cancelled) return;
+          const map = preloadList[index];
+          let lastProgress = 0;
+          setStatus(`Preloading maps... ${index + 1}/${total}: ${map.name}`);
+          try {
+            await assets.current.maps.load(p,`maps/${map.id}.tmj`,svgToCanvasImage,parseMapData,{
+              cancelled:() => cancelled,
+              progress:(done,count) => {
+                const now = performance.now();
+                if (done === count || now - lastProgress >= 100) {
+                  lastProgress = now;
+                  setStatus(`Preloading maps... ${index + 1}/${total}: ${map.name} (${done}/${count} tiles)`);
+                }
+              }
+            });
+          } catch (error) {
+            if (cancelled || error.name === 'AbortError') return;
+            console.warn(`Could not preload map ${map.id}:`,error);
+          }
+        }
+      }
+      if (cancelled) return;
       setProvider(p);
     })().catch(e => {
       if (!cancelled) {
