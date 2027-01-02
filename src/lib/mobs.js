@@ -22,7 +22,8 @@ export const mobmap = new Map([
   [79, "tomb"], [80, "silverfish"], [81, "garbage"],
   [82, "ant_soldier_diver"], [83, "ghost"], [85, "scarab"], [86, "scarab_golden"],
   [87, "hermit_crab"], [88, "squid"], [89, "treasure_chest"],
-  [90, "kraken"], [91, "cannon"], [92, "pistol_shrimp"]
+  [90, "kraken"], [91, "cannon"], [92, "pistol_shrimp"],
+  [93, "pill_bug"], [94, "weevil"], [95, "glasswing"], [96, "flytrap"], [97, "orchid_mantis"]
 ]);
 
 export const revmap = new Map();
@@ -103,6 +104,16 @@ export const biomeSpawns = {
       "termite_mound",
       "firefly_magic",
       "leafbug_shiny",
+    ]
+  },
+  greenhouse: {
+    displayName: "greenhouse",
+    mobs: [
+      "pill_bug",
+      "weevil",
+      "glasswing",
+      "flytrap",
+      "orchid_mantis",
     ]
   },
   sewers: {

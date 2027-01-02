@@ -5,6 +5,12 @@ export const petalmap = new Map([
   [124, "Anchor"],
   [125, "Tentacle"],
   [126, "Pistol Claw"],
+  [128, "Curl"],
+  [129, "Seed"],
+  [130, "Prism"],
+  [131, "Jaw"],
+  [132, "Orchid"],
+  [133, "Sickle"],
   [127, "Cannon"],
 ]);
 
