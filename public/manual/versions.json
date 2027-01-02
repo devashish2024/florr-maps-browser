@@ -1,10 +1,17 @@
 {
   "schemaVersion": 1,
-  "latest": "2026-12-26-8e0296b21c92ee7af1e4696aaff4a2f1aa8f86e1",
+  "latest": "2027-01-02-ec580eaf07e21add564e882543c370acc828be4a",
   "versions": [{
     "id": "2026-12-26-8e0296b21c92ee7af1e4696aaff4a2f1aa8f86e1",
     "date": "2026-12-26",
     "label": "26 Dec 2026",
+    "typeVersion": 1,
     "gameBuild": "8e0296b21c92ee7af1e4696aaff4a2f1aa8f86e1"
+  }, {
+    "id": "2027-01-02-ec580eaf07e21add564e882543c370acc828be4a",
+    "date": "2027-01-02",
+    "label": "02 Jan 2027",
+    "typeVersion": 2,
+    "gameBuild": "ec580eaf07e21add564e882543c370acc828be4a"
   }]
 }
