@@ -23,6 +23,11 @@ const buildObjectPath = (obj, width, height) => {
     return { points, width, height, isPoint: true };
   }
 
+  if (obj.ellipse) {
+    points.ellipse(width / 2, height / 2, width / 2, height / 2, 0, 0, Math.PI * 2);
+    return { points, width, height, isPoint: false };
+  }
+
   if (!obj.polygon) {
     points.rect(0, 0, width, height);
     return { points, width, height, isPoint: false };
@@ -64,7 +69,7 @@ const parseMobEntry = (entry) => {
   return { id, chance: parseFloat(parts[1]) || 0, name: normalizedName };
 };
 
-const extractBiomeMobs = (mobstr) => {
+const extractBiomeMobs = (mobstr, mapId) => {
   if (!mobstr) return { mobs: [], isBiome: false, biomeName: null };
 
   const cleanStr = mobstr.toLowerCase().replaceAll("\n", "").trim();
@@ -73,6 +78,11 @@ const extractBiomeMobs = (mobstr) => {
   let biomeKey = null;
   for (const part of semicolonParts) {
     const biomeCandidate = part.split(",")[0]?.split(":")[0]?.trim();
+    const mapBiome = biomeSpawns[mapId];
+    if (biomeCandidate && mapBiome?.biomeId === biomeCandidate) {
+      biomeKey = mapId;
+      break;
+    }
     if (biomeCandidate && biomeSpawns[biomeCandidate]) {
       biomeKey = biomeCandidate;
       break;
@@ -92,7 +102,7 @@ const extractBiomeMobs = (mobstr) => {
         const itemName = item.split(":")[0]?.trim();
         if (!item) continue;
 
-        if (itemName === biomeKey) {
+        if (itemName === biomeKey || itemName === biomeConfig.biomeId) {
           const biomeValue = item.split(":")[1];
           biomeWeight = parseFloat(biomeValue?.trim()) || biomeWeight;
           continue;
@@ -151,7 +161,8 @@ export const parseMap = (mapId) => {
 };
 
 // Called once per prepared map; Path2D and scaled object metadata are cached.
-export const parseMapData = (data) => {
+export const parseMapData = (data, mapPath = "") => {
+  const mapId = mapPath.split("/").pop()?.replace(/\.(?:tmj|bin)$/i, "").toLowerCase();
   const mobSpawners = [];
   const checkPoints = [];
   const specialSprites = [];
@@ -215,7 +226,7 @@ export const parseMapData = (data) => {
           const team = getProperty("team", obj.properties);
           const mobstr = getPropertyStr("mobs", obj.properties);
 
-          const { mobs, isBiome, biomeName, biomeWeight } = extractBiomeMobs(mobstr);
+          const { mobs, isBiome, biomeName, biomeWeight } = extractBiomeMobs(mobstr, mapId);
           const rarityInfo = effectiveRarityFromSpawner(difficulty, forceRarity, maxRarity);
           const { points, width, height, isPoint } = buildObjectPath(obj, w, h);
 

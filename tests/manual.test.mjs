@@ -2,9 +2,24 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import JSZip from 'jszip';
-import { resolvePath, validateManifest, zipProvider, prepareMap, gidValue } from '../src/lib/archive.js';
+import { findMapPath, mapExtension, resolvePath, validateManifest, zipProvider, prepareMap, gidValue } from '../src/lib/archive.js';
+import { compareMeta } from '../src/lib/maplist.js';
 const manifest = validateManifest(JSON.parse(await readFile(new URL('../public/manual/versions.json', import.meta.url))));
-const bytes = new Uint8Array(await readFile(new URL('../public/manual/' + manifest.latest + '.zip', import.meta.url)));
+const latestVersion = manifest.versions.find(version => version.id === manifest.latest);
+const previousVersion = manifest.versions.find(version => version.typeVersion === 1);
+const bytes = new Uint8Array(await readFile(new URL('../public/manual/' + previousVersion.id + '.zip', import.meta.url)));
+const latestBytes = new Uint8Array(await readFile(new URL('../public/manual/' + latestVersion.id + '.zip', import.meta.url)));
+const latestExtension = mapExtension(latestVersion.typeVersion);
+test('manifest distinguishes viewer formats from archive dates', () => {
+  assert.equal(previousVersion.typeVersion, 1);
+  assert.equal(latestVersion.typeVersion, 2);
+  assert.equal(mapExtension(previousVersion.typeVersion), '.tmj');
+  assert.equal(latestExtension, '.bin');
+});
+test('Greenhouse sorts with the main biomes instead of after the rift maps', () => {
+  const maps = ['Ant Hell', 'Crystal Room', 'Greenhouse', 'Jungle', 'Training Grounds'].map(name => ({name}));
+  assert.deepEqual(maps.sort(compareMeta).map(map => map.name), ['Jungle', 'Greenhouse', 'Ant Hell', 'Training Grounds', 'Crystal Room']);
+});
 test('actual Garden and br/main resolve every GID across external tilesets', async () => {
   const p = await zipProvider(bytes, 'fixture', true);
   for (const path of ['maps/garden.tmj', 'maps/br/main.tmj']) {
@@ -13,6 +28,88 @@ test('actual Garden and br/main resolve every GID across external tilesets', asy
     assert.ok(m.used.size);
     assert.ok(m.data.tilesets.length > 1);
     for (const gid of m.used) assert.ok(m.definitions.has(gid));
+  }
+});
+test('version 2 binary maps restore tile sprites and object overlays', async () => {
+  const p = await zipProvider(latestBytes, latestVersion.id, true);
+  const mapPath = findMapPath(p, 'garden', latestVersion.typeVersion);
+  assert.equal(mapPath, 'maps/garden.bin');
+  const map = await prepareMap(p, mapPath);
+  assert.ok(map.data.layers.some(layer => layer.type === 'tilelayer' && layer.data.some(gid => gid)));
+  assert.ok(map.data.layers.some(layer => layer.objects?.some(object => object.gid)));
+  const spawner = map.data.layers.flatMap(layer => layer.objects || []).find(object => object.type === 'spawn_mobs');
+  assert.ok(spawner?.polygon?.length);
+  assert.ok(spawner.properties.some(property => property.name === 'mobs' && property.value === 'garden'));
+  assert.ok(map.data.layers.flatMap(layer => layer.objects || []).some(object => object.ellipse));
+  const { parseMapData } = await import('../src/lib/tiled.js');
+  const previousPath2D = globalThis.Path2D;
+  let ellipsePaths = 0;
+  globalThis.Path2D = class {
+    arc() {}
+    closePath() {}
+    ellipse() { ellipsePaths++; }
+    lineTo() {}
+    moveTo() {}
+    rect() {}
+  };
+  let parsed;
+  try {
+    parsed = parseMapData(map.data);
+    parseMapData({
+      width: 1,
+      height: 1,
+      tilewidth: 1,
+      tileheight: 1,
+      layers: [{
+        type: 'objectgroup',
+        objects: [{id: 1, type: 'ellipse-test', x: 0, y: 0, width: 40, height: 20, ellipse: true}]
+      }]
+    });
+  } finally {
+    if (previousPath2D === undefined) delete globalThis.Path2D;
+    else globalThis.Path2D = previousPath2D;
+  }
+  assert.equal(ellipsePaths, 1);
+  assert.ok(parsed.mobSpawners.length);
+  assert.ok(parsed.checkPoints.length);
+  assert.ok(parsed.warps.length);
+});
+test('greenhouse biome resolves through the jungle ID without relabeling Jungle', async () => {
+  const { parseMapData } = await import('../src/lib/tiled.js');
+  const { biomeSpawns } = await import('../src/lib/mobs.js');
+  const previousPath2D = globalThis.Path2D;
+  globalThis.Path2D = class {
+    rect() {}
+  };
+  const mapData = () => ({
+    width: 1,
+    height: 1,
+    tilewidth: 1,
+    tileheight: 1,
+    layers: [{
+      type: 'objectgroup',
+      objects: [{
+        id: 1,
+        type: 'spawn_mobs',
+        x: 0,
+        y: 0,
+        width: 40,
+        height: 20,
+        properties: [{name: 'mobs', value: 'jungle:0.6'}]
+      }]
+    }]
+  });
+  try {
+    const greenhouse = parseMapData(mapData(), 'maps/greenhouse.bin').mobSpawners[0];
+    const jungle = parseMapData(mapData(), 'maps/jungle.bin').mobSpawners[0];
+    assert.equal(greenhouse.biomeName, 'greenhouse');
+    assert.equal(greenhouse.biomeWeight, 0.6);
+    assert.deepEqual(greenhouse.mobs.map(mob => mob.name), biomeSpawns.greenhouse.mobs);
+    assert.equal(jungle.biomeName, 'jungle');
+    assert.deepEqual(jungle.mobs.map(mob => mob.name), biomeSpawns.jungle.mobs);
+  } finally {
+    if (previousPath2D === undefined) delete globalThis.Path2D;
+    else globalThis.Path2D = previousPath2D;
   }
 });
 test('nested paths and root escapes', () => {

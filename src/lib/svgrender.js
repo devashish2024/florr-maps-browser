@@ -157,7 +157,11 @@ export const svgToCanvas = async (svg, width, height, mob = false) => {
 
 export const svgToCanvasImage = async (svg, width, height) => {
   try {
-    const blob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
+    const root = svg.match(/<svg\b[^>]*>/i)?.[0];
+    const source = root && !/\sxmlns\s*=/.test(root)
+      ? svg.replace(root, root.replace(/^<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"'))
+      : svg;
+    const blob = new Blob([source], { type: "image/svg+xml;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     try {
       const image = new Image();

@@ -90,7 +90,7 @@ export default function MapListViewer({ mapList, archivedMapList = [], mapListLa
                 <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
                   <span>{manual ? "⚠️" : "🗺️"}</span>
                   <span style={{ color: "#e8e8e8" }}>{m.name}</span>
-                  <span style={{ color: "#555", fontSize: 12 }}>{m.id}.tmj</span>
+                  <span style={{ color: "#555", fontSize: 12 }}>{m.id}{m.extension || ".tmj"}</span>
                 </span>
                 <span style={{ color: manual ? "#d6a84b" : "#666", fontSize: 12, flexShrink: 0, marginLeft: 12 }}>
                   {manual
@@ -117,7 +117,7 @@ export default function MapListViewer({ mapList, archivedMapList = [], mapListLa
               <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
                 <span>⚠️</span>
                 <span>{m.name}</span>
-                <span style={{ color: "#555", fontSize: 12 }}>{m.id}.tmj</span>
+                <span style={{ color: "#555", fontSize: 12 }}>{m.id}{m.extension || ".tmj"}</span>
               </span>
               <span style={{ color: "#555", fontSize: 12 }}>unavailable</span>
             </div>
@@ -150,7 +150,7 @@ export default function MapListViewer({ mapList, archivedMapList = [], mapListLa
                     <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
                       <span>⚠️</span>
                       <span>{m.name}</span>
-                      <span style={{ color: "#555", fontSize: 12 }}>{m.id}.tmj</span>
+                      <span style={{ color: "#555", fontSize: 12 }}>{m.id}{m.extension || ".tmj"}</span>
                     </span>
                     <span style={{ color: "#555", fontSize: 12 }}>unavailable</span>
                   </div>
@@ -174,7 +174,7 @@ export default function MapListViewer({ mapList, archivedMapList = [], mapListLa
                     <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
                       <span>🗄️</span>
                       <span style={{ color: "#e8e8e8" }}>{m.name}</span>
-                      <span style={{ color: "#555", fontSize: 12 }}>{m.id}.tmj</span>
+                      <span style={{ color: "#555", fontSize: 12 }}>{m.id}{m.extension || ".tmj"}</span>
                     </span>
                   </div>
                 )

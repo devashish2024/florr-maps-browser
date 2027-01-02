@@ -57,7 +57,7 @@ export class MapAssets {
     if(cancelled() || generation!==this.generation) throw new DOMException('Map selection superseded','AbortError');
     for(const gid of prepared.used) sprites.set(gid,decoded.get(prepared.definitions.get(gid).image));
     const jsonBytes=JSON.stringify(prepared.data).length*2;
-    const data=parse(prepared.data);
+    const data=parse(prepared.data,path);
     data.assetKey=key;
     const result={data,sprites};
     this.maps.set(key,result,jsonBytes+[...decoded.values()].reduce((n,image)=>n+imageBytes(image),0));

@@ -1,5 +1,5 @@
 const MAP_ORDER = [
-  "Garden", "Desert", "Ocean", "Shipwreck", "Jungle", "Ant Hell", "Sewers", "Hel",
+  "Garden", "Desert", "Ocean", "Shipwreck", "Jungle", "Greenhouse", "Ant Hell", "Sewers", "Hel",
   "Factory", "Training Grounds", "Crystal Room", "Worm", "Ant Hole",
   "Rift: Garden", "Rift: Ant Hell", "Rift: Factory", "Rift: Hel",
   "Rift: Ocean", "Rift: Sewers", "Rift: Victory", "Rift: Pyramid", "Pyramid"

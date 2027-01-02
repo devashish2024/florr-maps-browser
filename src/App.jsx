@@ -10,7 +10,7 @@ import { toMapName, compareMeta } from "./lib/maplist.js";
 import { parseMapData } from "./lib/tiled.js";
 import { svgToCanvasImage, imageUrlToCanvas } from "./lib/svgrender.js";
 import "./App.css";
-import { staticProvider, validateManifest } from './lib/archive.js';
+import { findMapPath, mapExtension, staticProvider, validateManifest } from './lib/archive.js';
 import { MapAssets, ArchiveAssets } from './lib/assets.js';
 import { getSettings, subscribeSettings } from './lib/settings.js';
 const base = import.meta.env.BASE_URL;
@@ -159,7 +159,9 @@ export default function App() {
       if (file.type === 'map' || file.type === 'archived_map') {
         const p = file.type === 'archived_map' ? legacyProvider : provider;
         if (!p) throw new Error('Assets are still loading');
-        const path = (file.type === 'archived_map' ? 'archived_maps/' : 'maps/') + file.id + '.tmj';
+        const typeVersion = file.type === 'archived_map' ? 1 : manifest?.versions.find(v => v.id === version)?.typeVersion;
+        const path = findMapPath(p, file.id, typeVersion, file.type === 'archived_map' ? 'archived_maps' : 'maps');
+        if (!path) throw new Error(`Map is unavailable in this version: ${file.id}`);
         let lastProgress = 0;
         const {data,sprites:tileSprites} = await assets.current.maps.load(p,path,svgToCanvasImage,parseMapData,{
           cancelled:()=>token!==sequence.current,
@@ -200,7 +202,7 @@ export default function App() {
     } finally {
       if (token === sequence.current) setRefreshing(false);
     }
-  }, [provider, legacyProvider, currentFile, shareFile, tilesetFiles]);
+  }, [provider, legacyProvider, currentFile, shareFile, tilesetFiles, manifest, version]);
   const selectionHandler = useRef(handleFileSelect);
   selectionHandler.current = handleFileSelect;
   useEffect(() => {
@@ -259,12 +261,16 @@ export default function App() {
     setProvider(null);
     (async () => {
       if (!manifest.versions.some(v => v.id === version)) throw new Error('Requested version is not registered');
+      const selectedVersion = manifest.versions.find(v => v.id === version);
+      const extension = mapExtension(selectedVersion.typeVersion);
       setStatus('Downloading selected archive...');
       const p = await assets.current.archives.load(version,base+'manual/'+version+'.zip',{signal:controller.signal});
       if (cancelled) return;
-      const maps = p.paths.filter(path => path.startsWith('maps/') && path.endsWith('.tmj')).map(path => ({
-        id: path.slice(5, -4),
-        name: toMapName(path.slice(5, -4)),
+      const maps = p.paths.filter(path => path.startsWith('maps/') && path.endsWith(extension)).map(path => ({
+        id: path.slice(5, -extension.length),
+        path,
+        extension,
+        name: toMapName(path.slice(5, -extension.length)),
         ok: true,
         source: 'archive'
       })).sort(compareMeta);
@@ -287,7 +293,7 @@ export default function App() {
           let lastProgress = 0;
           setStatus(`Preloading maps... ${index + 1}/${total}: ${map.name}`);
           try {
-            await assets.current.maps.load(p,`maps/${map.id}.tmj`,svgToCanvasImage,parseMapData,{
+            await assets.current.maps.load(p,map.path,svgToCanvasImage,parseMapData,{
               cancelled:() => cancelled,
               progress:(done,count) => {
                 const now = performance.now();
@@ -330,17 +336,23 @@ export default function App() {
       } catch {/* Ignore invalid saved selection. */}
     }
     if (file?.type === 'archived_map' && !legacyProvider) return;
-    if (file?.type === 'map' && !provider.has('maps/' + file.id + '.tmj')) {
+    const typeVersion = manifest.versions.find(v => v.id === version)?.typeVersion;
+    if (file?.type === 'map' && !findMapPath(provider, file.id, typeVersion)) {
       setError('Previous map is absent in this version; showing Garden or the first map.');
+      const fallback = mapList.find(map => map.id === 'garden') || mapList[0];
+      if (!fallback) {
+        setError('No maps found in this version.');
+        return;
+      }
       file = {
         type: 'map',
-        id: provider.has('maps/garden.tmj') ? 'garden' : mapList[0]?.id
+        id: fallback.id
       };
     }
     selectionHandler.current(file || {
       type: 'readme'
     });
-  }, [provider, legacyProvider, mapList]);
+  }, [provider, legacyProvider, mapList, manifest, version]);
   useEffect(() => {
     const change = () => {
       const q = new URLSearchParams(location.search);
@@ -366,7 +378,7 @@ export default function App() {
       color: '#ccc',
       border: '1px solid #444',
       padding: 4
-    }}>{manifest?.versions.map(v => <option key={v.id} value={v.id}>{v.label || v.date || v.id.slice(0, 10)}</option>)}</select>{currentFile?.type === 'archived_map' && <small style={{
+    }}>{manifest?.versions.slice().sort((a, b) => (b.date || b.id).localeCompare(a.date || a.id)).map(v => <option key={v.id} value={v.id}>{v.label || v.date || v.id.slice(0, 10)}</option>)}</select>{currentFile?.type === 'archived_map' && <small style={{
       display: 'block',
       marginTop: 6
     }}>Legacy artwork: historical visual fidelity is not fully verified.</small>}</div>;
@@ -464,7 +476,7 @@ export default function App() {
 
         {(loading && currentFile?.type !== "help" && currentFile?.type !== "settings" || !loading && currentFile?.type === "readme") && <ReadmeViewer src={base + "README.md"} />}
         {currentFile?.type === "help" && <ReadmeViewer src={base + "HELP.md"} />}
-        {!loading && (currentFile?.type === "map" || currentFile?.type === "archived_map") && mapData && sprites && <MapCanvas mapData={mapData} sprites={sprites} mobSprites={mobSpritesState} mapKey={(currentFile?.type === 'archived_map' ? 'legacy' : version) + ':' + currentFile?.id} mapId={currentFile?.id} hasMap={id => (currentFile?.type === 'archived_map' ? legacyProvider : provider)?.has((currentFile?.type === 'archived_map' ? 'archived_maps/' : 'maps/') + id + '.tmj')} onMapChange={handleFileSelect} cameraTarget={cameraTarget} onCameraTargetApplied={() => setCameraTarget(null)} />}
+        {!loading && (currentFile?.type === "map" || currentFile?.type === "archived_map") && mapData && sprites && <MapCanvas mapData={mapData} sprites={sprites} mobSprites={mobSpritesState} mapKey={(currentFile?.type === 'archived_map' ? 'legacy' : version) + ':' + currentFile?.id} mapId={currentFile?.id} hasMap={id => findMapPath(currentFile?.type === 'archived_map' ? legacyProvider : provider, id, currentFile?.type === 'archived_map' ? 1 : manifest?.versions.find(v => v.id === version)?.typeVersion, currentFile?.type === 'archived_map' ? 'archived_maps' : 'maps') !== null} onMapChange={handleFileSelect} cameraTarget={cameraTarget} onCameraTargetApplied={() => setCameraTarget(null)} />}
         {!loading && currentFile?.type === "tile" && sprites && <TileViewer tileId={currentFile.id} sprites={sprites} />}
         {!loading && currentFile?.type === "tileset" && <TilesetViewer tileFiles={tileFiles} rawTileset={rawTileset} fileName={currentFile?.path || "tileset.tsj"} onRefreshAllTiles={handleRefreshAllTiles} />}
         {currentFile?.type === "settings" && <SettingsViewer />}

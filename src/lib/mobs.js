@@ -107,6 +107,7 @@ export const biomeSpawns = {
     ]
   },
   greenhouse: {
+    biomeId: "jungle",
     displayName: "greenhouse",
     mobs: [
       "pill_bug",

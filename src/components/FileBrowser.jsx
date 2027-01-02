@@ -123,7 +123,7 @@ function buildMapTree(maps) {
 
   for (const map of maps) {
     const parts = map.id.split("/").filter(Boolean);
-    const fileName = `${parts[parts.length - 1]}.tmj`;
+    const fileName = map.path?.split('/').pop() || `${parts[parts.length - 1]}.tmj`;
 
     if (parts.length <= 1) {
       root.push({ type: "file", map, fileName });
@@ -161,8 +161,8 @@ function buildMapTree(maps) {
 function collectFolderFiles(node) {
   if (node.type === "file") {
     return [{
-      name: `${node.map.id}.tmj`,
-      url: `maps/${node.map.id}.tmj`,
+      name: `${node.map.id}${node.map.extension || '.tmj'}`,
+      url: node.map.path || `maps/${node.map.id}.tmj`,
     }];
   }
 
@@ -249,7 +249,7 @@ export default function FileBrowser({ mapList, archivedMapList, tileFiles, curre
     if (node.type === "folder") {
       const expanded = isMapFolderOpen(node.path);
       const downloadableFiles = collectFolderFiles(node).filter((file) => {
-        const id = file.name.replace(/\.tmj$/, "");
+        const id = file.name.replace(/\.(?:tmj|bin)$/, "");
         return !mapList.find((map) => map.id === id)?.disabled;
       });
 
@@ -272,14 +272,14 @@ export default function FileBrowser({ mapList, archivedMapList, tileFiles, curre
       <FileItem
         key={map.id}
         icon={map.disabled || map.source === "manual" ? "⚠️" : "🗺️"}
-        name={`${map.id}.tmj`}
+        name={`${map.id}${map.extension || '.tmj'}`}
         label={map.disabled ? `${map.name} (error)` : map.name}
         secondaryLabel={fileName}
         indent={indent}
         active={currentFile?.type === "map" && currentFile?.id === map.id}
         disabled={map.disabled}
         onClick={() => handleSelect({ type: "map", id: map.id })}
-        onContextMenu={(e) => openContextMenu(e, { type: "map", id: map.id })}
+        onContextMenu={(e) => openContextMenu(e, { type: "map", id: map.id, path: map.path })}
       />
     );
   }, [currentFile?.id, currentFile?.type, handleSelect, isMapFolderOpen, mapList, openContextMenu, openFolderContextMenu, toggleMapFolder]);
